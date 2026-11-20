@@ -42,15 +42,25 @@ function Write-Step {
 function Invoke-Native {
     param(
         [Parameter(Mandatory = $true)][string]$Exe,
-        [string[]]$CmdArgs = @()
+        [string[]]$CmdArgs = @(),
+        [switch]$AllowFailure
     )
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        & $Exe @CmdArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "Command failed ($LASTEXITCODE): $Exe $($CmdArgs -join ' ')"
+        & $Exe @CmdArgs 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                Write-Host $_.Exception.Message -ForegroundColor DarkYellow
+            }
+            else {
+                $_
+            }
         }
+        $code = $LASTEXITCODE
+        if (-not $AllowFailure -and $code -ne 0) {
+            throw "Command failed ($code): $Exe $($CmdArgs -join ' ')"
+        }
+        return $code
     }
     finally {
         $ErrorActionPreference = $prev
@@ -85,10 +95,10 @@ try {
                 Write-Host "[DRY-RUN] Would create virtual environment at $venvDir"
             }
             elseif (Get-Command uv -ErrorAction SilentlyContinue) {
-                Invoke-Native -Exe "uv" -CmdArgs @("venv", $venvDir)
+                [void](Invoke-Native -Exe "uv" -CmdArgs @("venv", $venvDir))
             }
             else {
-                Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "venv", $venvDir)
+                [void](Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "venv", $venvDir))
             }
         }
         if (Test-Path $venvPython) {
@@ -103,10 +113,10 @@ try {
             Write-Host "[DRY-RUN] $PythonExe -m pip install -e `".[dev]`""
         }
         elseif ($UseVenv -and (Get-Command uv -ErrorAction SilentlyContinue)) {
-            Invoke-Native -Exe "uv" -CmdArgs @("pip", "install", "--python", $PythonExe, "-e", ".[dev]")
+            [void](Invoke-Native -Exe "uv" -CmdArgs @("pip", "install", "--python", $PythonExe, "-e", ".[dev]"))
         }
         else {
-            Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "pip", "install", "-e", ".[dev]")
+            [void](Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "pip", "install", "-e", ".[dev]"))
         }
     }
 
@@ -114,7 +124,7 @@ try {
 
     # 3. Initialize state & audit
     Write-Step "Initializing savage-web"
-    Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "init")
+    [void](Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "init"))
 
     # 4. Check existing credentials
     Write-Step "Checking stored credentials"
@@ -198,13 +208,16 @@ try {
 
         if ($cfCheck -and $cfCheck.all_present) {
             Write-Step "Verifying Cloudflare API token"
-            Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "pipeline", "cloudflare", "verify", "--no-prompt")
+            $cfExit = Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "pipeline", "cloudflare", "verify", "--no-prompt") -AllowFailure
+            if ($cfExit -ne 0) {
+                Write-Warning "Cloudflare rejected CF_API_TOKEN. Ensure you created a Cloudflare API Token (not Global API Key) and update it with: savage-web keys set CF_API_TOKEN"
+            }
         }
     }
 
     # 6. Final status
     Write-Step "Platform status"
-    Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "status")
+    [void](Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "status"))
 }
 finally {
     Pop-Location
