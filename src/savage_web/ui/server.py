@@ -1,0 +1,411 @@
+"""Pure-stdlib HTTP server & JSON API for the savage-web management UI."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import shutil
+import threading
+import webbrowser
+from functools import partial
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from ..config import PlatformPaths
+from ..credentials.store import KeyringVault
+from ..credentials.workflow import MissingCredentialError, check_keys, ensure_secret
+from ..pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
+from ..pipeline.orchestrator import DeploymentOrchestrator, PipelineError
+from ..registry.models import (
+    AssetRecord,
+    CloudflareConfig,
+    CloudRunConfig,
+    DeploymentConfig,
+    RegistryValidationError,
+)
+from ..registry.store import RegistryError, RegistryStore
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_BODY_BYTES = 1_048_576
+
+
+class SavageWebApp:
+    """Backend service backing the savage-web HTTP API (never leaks raw secrets)."""
+
+    def __init__(
+        self,
+        paths: PlatformPaths | None = None,
+        *,
+        registry: RegistryStore | None = None,
+        vault: KeyringVault | None = None,
+    ) -> None:
+        self.paths = paths or PlatformPaths.discover()
+        self.registry = registry or RegistryStore(self.paths.registry_file)
+        self.vault = vault or KeyringVault()
+        self.orchestrator = DeploymentOrchestrator(
+            self.paths, registry=self.registry, vault=self.vault
+        )
+
+    def _collect_credential_keys(self) -> list[str]:
+        keys: list[str] = ["CF_API_TOKEN", "GITHUB_TOKEN"]
+        for asset in self.registry.list_assets():
+            for key in asset.required_credentials:
+                if key not in keys:
+                    keys.append(key)
+        return keys
+
+    def get_status(self) -> dict[str, Any]:
+        reg = self.registry.load()
+        key_report = check_keys(self._collect_credential_keys(), store=self.vault)
+        return {
+            "organization": reg.organization.to_dict(),
+            "tools": {
+                "git": bool(shutil.which("git")),
+                "gcloud": bool(shutil.which("gcloud")),
+                "gh": bool(shutil.which("gh")),
+                "docker": bool(shutil.which("docker")),
+            },
+            "storage": self.vault.describe(),
+            "credentials": [
+                {"key": s.key, "present": s.present, "source": s.source}
+                for s in key_report.statuses
+            ],
+            "assets": [a.to_dict() for a in reg.assets],
+            "recent_deployments": self.orchestrator.read_recent_deployments(limit=15),
+        }
+
+    def list_assets(self) -> list[dict[str, Any]]:
+        return [a.to_dict() for a in self.registry.list_assets()]
+
+    def register_asset(self, payload: dict[str, Any]) -> dict[str, Any]:
+        asset_id = str(payload.get("id") or "").strip()
+        name = str(payload.get("name") or "").strip()
+        asset_type = str(payload.get("asset_type") or "web-site").strip()
+        role = str(payload.get("role") or "company-site").strip()
+        repo_url = str(payload.get("repo_url") or "").strip()
+        branch = str(payload.get("default_branch") or "main").strip()
+        local_path = str(payload.get("local_path") or "").strip() or None
+        owner = str(payload.get("owner") or "Tanukura").strip()
+        status = str(payload.get("status") or "active").strip()
+        description = str(payload.get("description") or "").strip()
+        overwrite = bool(payload.get("overwrite", False))
+
+        req_creds = [
+            str(k).strip()
+            for k in (payload.get("required_credentials") or [])
+            if str(k).strip()
+        ]
+        domain = str(payload.get("domain") or "").strip()
+        deployment: DeploymentConfig | None = None
+        if domain:
+            hosts_raw = payload.get("hosts")
+            if isinstance(hosts_raw, str):
+                hosts = tuple(h.strip() for h in hosts_raw.split(",") if h.strip())
+            elif isinstance(hosts_raw, list):
+                hosts = tuple(str(h).strip() for h in hosts_raw if str(h).strip())
+            else:
+                hosts = (domain, f"www.{domain}")
+            if not hosts:
+                hosts = (domain, f"www.{domain}")
+
+            port_val = payload.get("port") or 8080
+            try:
+                port = int(port_val)
+            except (TypeError, ValueError) as exc:
+                raise RegistryValidationError(f"Invalid port: {port_val!r}") from exc
+
+            deployment = DeploymentConfig(
+                cloud_run=CloudRunConfig(
+                    project=str(payload.get("project") or "").strip() or None,
+                    service=str(payload.get("service") or asset_id).strip(),
+                    region=str(payload.get("region") or "us-central1").strip(),
+                    port=port,
+                    allow_unauthenticated=bool(payload.get("allow_unauthenticated", True)),
+                    origin_host=str(payload.get("origin_host") or "").strip() or None,
+                ),
+                cloudflare=CloudflareConfig(
+                    domain=domain,
+                    hosts=hosts,
+                    worker_name=str(payload.get("worker_name") or asset_id).strip(),
+                ),
+            )
+            if "CF_API_TOKEN" not in req_creds:
+                req_creds.append("CF_API_TOKEN")
+
+        record = AssetRecord(
+            id=asset_id,
+            name=name,
+            asset_type=asset_type,
+            role=role,
+            repo_url=repo_url,
+            default_branch=branch,
+            local_path=local_path,
+            owner=owner,
+            status=status,
+            description=description,
+            required_credentials=tuple(req_creds),
+            deployment=deployment,
+        )
+        self.registry.register_asset(record, overwrite=overwrite)
+        return record.to_dict()
+
+    def set_key(self, key: str, value: str) -> dict[str, Any]:
+        res = self.vault.set(key, value)
+        if not res.ok:
+            raise ValueError(res.error or "Failed to store credential")
+        return {"ok": True, "key": res.key, "backends": list(res.backends)}
+
+    def delete_key(self, key: str) -> dict[str, Any]:
+        removed = self.vault.delete(key)
+        return {"ok": True, "key": key, "deleted": removed}
+
+    def verify_cloudflare(self) -> dict[str, Any]:
+        token = ensure_secret("CF_API_TOKEN", store=self.vault, prompt_if_missing=False)
+        return CloudflareClient(token).verify_token()
+
+    def cloudflare_status(self, asset_id: str) -> dict[str, Any]:
+        asset = self.registry.get_asset(asset_id)
+        if not asset.deployment:
+            raise PipelineError(f"Asset '{asset_id}' has no Cloudflare deployment config")
+        token = ensure_secret("CF_API_TOKEN", store=self.vault, prompt_if_missing=False)
+        return CloudflareClient(token).get_status(asset.deployment.cloudflare.domain)
+
+    def cloudflare_deploy(
+        self, asset_id: str, *, dry_run: bool = False, origin_host: str | None = None
+    ) -> dict[str, Any]:
+        asset = self.registry.get_asset(asset_id)
+        if not asset.deployment:
+            raise PipelineError(f"Asset '{asset_id}' has no Cloudflare deployment config")
+        origin = origin_host or asset.deployment.cloud_run.origin_host
+        plan = build_cloudflare_plan(
+            asset.deployment.cloudflare,
+            origin_host=origin,
+            local_repo_path=asset.local_path,
+            templates_dir=self.paths.templates_dir,
+        )
+        if dry_run:
+            return {"dry_run": True, **plan.to_dict()}
+        if not origin:
+            raise CloudflareError("Cloud Run origin_host is required before syncing Cloudflare")
+        token = ensure_secret("CF_API_TOKEN", store=self.vault, prompt_if_missing=False)
+        return CloudflareClient(token).deploy_site(
+            asset.deployment.cloudflare,
+            origin_host=origin,
+            worker_script_path=Path(plan.worker_script_path),
+        )
+
+    def plan_site(self, asset_id: str) -> dict[str, Any]:
+        return self.orchestrator.plan_site(asset_id, dry_run=True)
+
+    def deploy_site(self, asset_id: str, options: dict[str, Any]) -> dict[str, Any]:
+        return self.orchestrator.deploy_site(
+            asset_id,
+            dry_run=bool(options.get("dry_run", True)),
+            pull_git=bool(options.get("pull_git", False)),
+            skip_cloudrun=bool(options.get("skip_cloudrun", False)),
+            skip_cloudflare=bool(options.get("skip_cloudflare", False)),
+            origin_host_override=str(options.get("origin_host") or "").strip() or None,
+            project_override=str(options.get("project") or "").strip() or None,
+            prompt_missing_keys=False,
+        )
+
+
+class SavageWebHTTPHandler(BaseHTTPRequestHandler):
+    """HTTP request handler serving the single-page UI and JSON control-plane API."""
+
+    def __init__(self, *args: Any, app: SavageWebApp, **kwargs: Any) -> None:
+        self.app = app
+        super().__init__(*args, **kwargs)
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return None
+
+    def _send_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:",
+        )
+
+    def _send_json(self, status: int, payload: Any) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_file(self, path: Path) -> None:
+        if not path.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            return
+        ctype, _ = mimetypes.guess_type(str(path))
+        data = path.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self._send_security_headers()
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or "0")
+        if length <= 0:
+            return {}
+        if length > MAX_BODY_BYTES:
+            raise ValueError("Request body too large")
+        raw = self.rfile.read(length)
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON request body must be an object")
+        return data
+
+    def _handle_error(self, exc: Exception) -> None:
+        if isinstance(exc, (RegistryError, RegistryValidationError, ValueError, PipelineError)):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        elif isinstance(exc, MissingCredentialError):
+            self._send_json(
+                HTTPStatus.PRECONDITION_REQUIRED,
+                {"error": str(exc), "missing_keys": exc.missing_keys},
+            )
+        elif isinstance(exc, CloudflareError):
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+        else:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path == "/healthz":
+            body = b"ok"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if path == "/" or path == "/index.html":
+            self._send_file(STATIC_DIR / "index.html")
+            return
+
+        if path.startswith("/static/"):
+            rel = path.removeprefix("/static/")
+            candidate = (STATIC_DIR / rel).resolve()
+            if STATIC_DIR.resolve() not in candidate.parents:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden"})
+                return
+            self._send_file(candidate)
+            return
+
+        try:
+            if path == "/api/status":
+                self._send_json(HTTPStatus.OK, self.app.get_status())
+                return
+            if path == "/api/assets":
+                self._send_json(HTTPStatus.OK, {"assets": self.app.list_assets()})
+                return
+            if path == "/api/cloudflare/verify":
+                self._send_json(HTTPStatus.OK, self.app.verify_cloudflare())
+                return
+            if path.startswith("/api/assets/") and path.endswith("/plan"):
+                asset_id = unquote(path.split("/")[3])
+                self._send_json(HTTPStatus.OK, self.app.plan_site(asset_id))
+                return
+            if path.startswith("/api/assets/") and path.endswith("/cloudflare/status"):
+                asset_id = unquote(path.split("/")[3])
+                self._send_json(HTTPStatus.OK, self.app.cloudflare_status(asset_id))
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
+        except Exception as exc:
+            self._handle_error(exc)
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        try:
+            body = self._read_json_body()
+            if path == "/api/assets":
+                created = self.app.register_asset(body)
+                self._send_json(HTTPStatus.CREATED, created)
+                return
+            if path == "/api/keys":
+                key = str(body.get("key") or "").strip()
+                value = str(body.get("value") or "").strip()
+                self._send_json(HTTPStatus.OK, self.app.set_key(key, value))
+                return
+            if path == "/api/cloudflare/verify":
+                self._send_json(HTTPStatus.OK, self.app.verify_cloudflare())
+                return
+            if path.startswith("/api/assets/") and path.endswith("/deploy"):
+                asset_id = unquote(path.split("/")[3])
+                self._send_json(HTTPStatus.OK, self.app.deploy_site(asset_id, body))
+                return
+            if path.startswith("/api/assets/") and path.endswith("/cloudflare/deploy"):
+                asset_id = unquote(path.split("/")[3])
+                res = self.app.cloudflare_deploy(
+                    asset_id,
+                    dry_run=bool(body.get("dry_run", True)),
+                    origin_host=str(body.get("origin_host") or "").strip() or None,
+                )
+                self._send_json(HTTPStatus.OK, res)
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
+        except Exception as exc:
+            self._handle_error(exc)
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        try:
+            if path.startswith("/api/keys/"):
+                key = unquote(path.removeprefix("/api/keys/"))
+                self._send_json(HTTPStatus.OK, self.app.delete_key(key))
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
+        except Exception as exc:
+            self._handle_error(exc)
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = 8780,
+    *,
+    paths: PlatformPaths | None = None,
+    app: SavageWebApp | None = None,
+) -> ThreadingHTTPServer:
+    """Create a configured ThreadingHTTPServer for the savage-web UI."""
+    resolved_app = app or SavageWebApp(paths=paths)
+    handler = partial(SavageWebHTTPHandler, app=resolved_app)
+    return ThreadingHTTPServer((host, port), handler)
+
+
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 8780,
+    *,
+    open_browser: bool = False,
+    paths: PlatformPaths | None = None,
+) -> None:
+    """Start the savage-web UI server until interrupted."""
+    server = create_server(host=host, port=port, paths=paths)
+    display_host = "127.0.0.1" if host == "0.0.0.0" else host
+    url = f"http://{display_host}:{server.server_port}"
+    print(f"savage-web UI listening on {url} (bound to {host}:{server.server_port})")
+    if open_browser:
+        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

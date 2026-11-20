@@ -68,6 +68,20 @@ savage-web pipeline cloudflare verify
 savage-web pipeline cloudflare status fabl-forge-web
 ```
 
+### 5. Launch the Management Web UI (Local or Docker)
+
+**Local (uses your Windows Credential Manager & local `gcloud`/`git` directly):**
+
+```powershell
+savage-web ui --open
+```
+
+**Docker (`http://127.0.0.1:8780`):**
+
+```powershell
+docker compose up -d --build
+```
+
 ---
 
 ## Project Layout

@@ -24,6 +24,7 @@ from .registry.models import (
     DeploymentConfig,
 )
 from .registry.store import RegistryError, RegistryStore
+from .ui.server import run_server
 
 
 def _print_json(payload: Any) -> None:
@@ -489,6 +490,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_pcf.add_argument("--no-prompt", action="store_true")
     p_pcf.add_argument("--json", action="store_true")
 
+    p_ui = sub.add_parser("ui", help="Start the local savage-web management web UI")
+    p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_ui.add_argument("--port", type=int, default=8780, help="Bind port (default: 8780)")
+    p_ui.add_argument("--open", action="store_true", help="Open browser automatically")
+
     return parser
 
 
@@ -509,6 +515,9 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_assets(args, paths)
         if args.command == "pipeline":
             return _cmd_pipeline(args, paths, vault)
+        if args.command == "ui":
+            run_server(host=args.host, port=args.port, open_browser=args.open, paths=paths)
+            return 0
     except (RegistryError, PipelineError, CloudflareError, MissingCredentialError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
