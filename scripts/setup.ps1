@@ -23,6 +23,7 @@ param(
     [switch]$UseVenv,
     [switch]$SkipInstall,
     [switch]$SkipVerify,
+    [switch]$NoPrompt,
     [string[]]$Keys,
     [switch]$DryRun
 )
@@ -36,6 +37,24 @@ $PythonExe = "python"
 function Write-Step {
     param([string]$Message)
     Write-Host "`n==> $Message" -ForegroundColor Cyan
+}
+
+function Invoke-Native {
+    param(
+        [Parameter(Mandatory = $true)][string]$Exe,
+        [string[]]$CmdArgs = @()
+    )
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Exe @CmdArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Command failed ($LASTEXITCODE): $Exe $($CmdArgs -join ' ')"
+        }
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
 }
 
 function Read-SecretValue {
@@ -66,10 +85,10 @@ try {
                 Write-Host "[DRY-RUN] Would create virtual environment at $venvDir"
             }
             elseif (Get-Command uv -ErrorAction SilentlyContinue) {
-                & uv venv $venvDir
+                Invoke-Native -Exe "uv" -CmdArgs @("venv", $venvDir)
             }
             else {
-                & $PythonExe -m venv $venvDir
+                Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "venv", $venvDir)
             }
         }
         if (Test-Path $venvPython) {
@@ -84,10 +103,10 @@ try {
             Write-Host "[DRY-RUN] $PythonExe -m pip install -e `".[dev]`""
         }
         elseif ($UseVenv -and (Get-Command uv -ErrorAction SilentlyContinue)) {
-            & uv pip install --python $PythonExe -e ".[dev]"
+            Invoke-Native -Exe "uv" -CmdArgs @("pip", "install", "--python", $PythonExe, "-e", ".[dev]")
         }
         else {
-            & $PythonExe -m pip install -e ".[dev]"
+            Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "pip", "install", "-e", ".[dev]")
         }
     }
 
@@ -95,7 +114,7 @@ try {
 
     # 3. Initialize state & audit
     Write-Step "Initializing savage-web"
-    & $PythonExe -m savage_web --root $RepoRoot init
+    Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "init")
 
     # 4. Check existing credentials
     Write-Step "Checking stored credentials"
@@ -138,6 +157,10 @@ try {
                 Write-Host "[DRY-RUN] Would prompt securely for '$keyName' and store via: savage-web keys set $keyName --stdin"
                 continue
             }
+            if ($NoPrompt) {
+                Write-Host "Skipping prompt for '$keyName' (-NoPrompt). Run: savage-web keys set $keyName" -ForegroundColor DarkYellow
+                continue
+            }
 
             $hint = ""
             if ($keyName -eq "GITHUB_TOKEN" -and $ghAuthed) {
@@ -150,9 +173,17 @@ try {
                 continue
             }
 
-            $secretVal | & $PythonExe -m savage_web --root $RepoRoot keys set $keyName --stdin
-            $secretVal = $null
-            if ($LASTEXITCODE -ne 0) {
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $secretVal | & $PythonExe -m savage_web --root $RepoRoot keys set $keyName --stdin
+                $setExit = $LASTEXITCODE
+            }
+            finally {
+                $ErrorActionPreference = $prev
+                $secretVal = $null
+            }
+            if ($setExit -ne 0) {
                 throw "Failed to store credential '$keyName'."
             }
         }
@@ -167,13 +198,13 @@ try {
 
         if ($cfCheck -and $cfCheck.all_present) {
             Write-Step "Verifying Cloudflare API token"
-            & $PythonExe -m savage_web --root $RepoRoot pipeline cloudflare verify --no-prompt
+            Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "pipeline", "cloudflare", "verify", "--no-prompt")
         }
     }
 
     # 6. Final status
     Write-Step "Platform status"
-    & $PythonExe -m savage_web --root $RepoRoot status
+    Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "status")
 }
 finally {
     Pop-Location
