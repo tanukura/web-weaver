@@ -11,10 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from .config import PlatformPaths
+from .connectivity import check_oci_connectivity
 from .credentials.metadata import CredentialPolicyStore
 from .credentials.store import KeyringVault
 from .credentials.workflow import MissingCredentialError, check_keys, ensure_secret
 from .pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
+from .pipeline.oci import OciError, build_oci_tunnel_plan, generate_oci_api_keypair, resolve_oci_config
 from .pipeline.orchestrator import DeploymentOrchestrator, PipelineError
 from .providers import PROVIDER_CREDENTIALS, describe_credential_key
 from .registry.models import (
@@ -579,7 +581,77 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--port", type=int, default=8780, help="Bind port (default: 8780)")
     p_ui.add_argument("--open", action="store_true", help="Open browser automatically")
 
+    p_oci = sub.add_parser("oci", help="Manage Oracle Cloud Infrastructure (OCI) Always Free endpoints")
+    oci_sub = p_oci.add_subparsers(dest="oci_cmd", required=True)
+    p_os = oci_sub.add_parser("status", help="Inspect resolved OCI credentials and endpoint readiness")
+    p_os.add_argument("--json", action="store_true")
+    p_ov = oci_sub.add_parser("verify", help="Validate OCI OCIDs, key file, and regional reachability")
+    p_ov.add_argument("--json", action="store_true")
+    p_op = oci_sub.add_parser("plan", help="Preview OCI Always Free compute & tunnel relay plan")
+    p_op.add_argument("asset_id", nargs="?", default="oci-always-free")
+    p_op.add_argument("--json", action="store_true")
+    p_ok = oci_sub.add_parser("keygen", help="Generate 2048-bit RSA PEM API keypair outside Git")
+    p_ok.add_argument("--out-dir", type=Path, default=None)
+    p_ok.add_argument("--overwrite", action="store_true")
+    p_ok.add_argument("--json", action="store_true")
+
     return parser
+
+
+def _cmd_oci(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVault) -> int:
+    registry = RegistryStore(paths.registry_file)
+    if args.oci_cmd == "status":
+        oci_assets = [a for a in registry.list_assets() if a.oci is not None]
+        endpoint = oci_assets[0].oci if oci_assets else None
+        cfg = resolve_oci_config(vault, endpoint=endpoint)
+        payload = cfg.to_dict()
+        if args.json:
+            _print_json(payload)
+            return 0
+        print(f"OCI Endpoint: enabled={payload['enabled']} ready={payload['ready']} region={payload['region']}")
+        print(f"  CLI available:   {payload['oci_cli_available']}")
+        print(f"  Key file:        {payload['key_file'] or '-'} (exists={payload['key_file_exists']}, vault_pem={payload['private_key_in_vault']})")
+        print(f"  Missing fields:  {', '.join(payload['missing_fields']) or 'none'}")
+        if payload["validation_errors"]:
+            for err in payload["validation_errors"]:
+                print(f"  Validation err:  {err}")
+        return 0
+
+    if args.oci_cmd == "verify":
+        res = check_oci_connectivity(registry, vault)
+        if args.json:
+            _print_json(res)
+        else:
+            print(f"OCI Connectivity: {res['status']} -> {res['detail']}")
+        return 0 if res.get("connected") else 1
+
+    if args.oci_cmd == "plan":
+        asset = registry.get_asset(args.asset_id)
+        if not asset.oci:
+            raise PipelineError(f"Asset '{args.asset_id}' has no OCI endpoint configuration")
+        cfg = resolve_oci_config(vault, endpoint=asset.oci)
+        plan = build_oci_tunnel_plan(cfg, asset.oci, instance_name=asset.id)
+        if args.json:
+            _print_json(plan)
+        else:
+            print(f"OCI Plan ({asset.id}): region={plan['region']} shape={plan['shape']} mode={plan['tunnel_mode']}")
+            print(f"  Tunnel: {plan['tunnel_command']}")
+            for cmd in plan["commands"]:
+                print(f"  $ {' '.join(cmd)}")
+        return 0
+
+    if args.oci_cmd == "keygen":
+        res = generate_oci_api_keypair(out_dir=args.out_dir, overwrite=args.overwrite)
+        if args.json:
+            _print_json(res)
+        else:
+            print("Generated OCI API keypair:")
+            print(f"  Private key: {res['private_key_path']} (keep outside Git!)")
+            print(f"  Public key:  {res['public_key_path']} (upload in OCI Console -> User settings -> API keys)")
+            print(f"  Fingerprint: {res['fingerprint']}")
+        return 0
+
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -602,7 +674,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "ui":
             run_server(host=args.host, port=args.port, open_browser=args.open, paths=paths)
             return 0
-    except (RegistryError, PipelineError, CloudflareError, MissingCredentialError, ValueError) as exc:
+        if args.command == "oci":
+            return _cmd_oci(args, paths, vault)
+    except (RegistryError, PipelineError, CloudflareError, OciError, MissingCredentialError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 1

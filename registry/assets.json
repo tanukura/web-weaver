@@ -108,6 +108,42 @@
         "runtime_managed_externally": false
       },
       "tags": ["website", "reference", "cloud-run", "cloudflare"]
+    },
+    {
+      "id": "oci-always-free",
+      "name": "OCI Always Free Ingress & Tunnel Relay",
+      "asset_type": "platform-endpoint",
+      "role": "ingress-and-tunnel-relay",
+      "repo_url": "https://github.com/savagenights/savage-web.git",
+      "default_branch": "main",
+      "local_path": null,
+      "owner": "Tanukura",
+      "status": "registered",
+      "description": "Oracle Cloud Infrastructure Always Free compute endpoint for public IPv4 ingress and outbound-initiated WireGuard / SSH reverse tunnels.",
+      "required_credentials": [
+        "OCI_TENANCY_OCID",
+        "OCI_USER_OCID",
+        "OCI_COMPARTMENT_OCID",
+        "OCI_REGION",
+        "OCI_FINGERPRINT",
+        "OCI_KEY_FILE"
+      ],
+      "deployment": null,
+      "oci": {
+        "enabled": false,
+        "region": "us-ashburn-1",
+        "shape": "VM.Standard.A1.Flex",
+        "tunnel_mode": "wireguard",
+        "public_ipv4": null,
+        "ingress_ports": [80, 443, 51820],
+        "config_profile": "DEFAULT"
+      },
+      "integration": {
+        "dogfood_with": ["savage-web"],
+        "control_plane_capable": true,
+        "runtime_managed_externally": false
+      },
+      "tags": ["oci", "oracle-cloud", "always-free", "wireguard", "tunnel-relay"]
     }
   ]
 }

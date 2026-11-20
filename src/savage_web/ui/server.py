@@ -20,6 +20,7 @@ from ..credentials.metadata import CredentialPolicyStore, make_scoped_key_name
 from ..credentials.store import KeyringVault
 from ..credentials.workflow import MissingCredentialError, check_keys, ensure_secret
 from ..pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
+from ..pipeline.oci import OciError, build_oci_tunnel_plan, resolve_oci_config
 from ..pipeline.orchestrator import DeploymentOrchestrator, PipelineError
 from ..providers import PROVIDER_CREDENTIALS, PROVIDER_QUICK_LINKS, describe_credential_key
 from ..registry.models import (
@@ -27,6 +28,7 @@ from ..registry.models import (
     CloudflareConfig,
     CloudRunConfig,
     DeploymentConfig,
+    OciEndpointConfig,
     OwnerRecord,
     RegistryValidationError,
     slugify_owner,
@@ -228,6 +230,18 @@ class SavageWebApp:
             if "CF_API_TOKEN" not in req_creds:
                 req_creds.append("CF_API_TOKEN")
 
+        oci_cfg: OciEndpointConfig | None = None
+        if isinstance(payload.get("oci"), dict):
+            oci_cfg = OciEndpointConfig.from_dict(payload["oci"])
+        elif asset_type == "platform-endpoint":
+            oci_cfg = OciEndpointConfig(
+                enabled=bool(payload.get("oci_enabled", False)),
+                region=str(payload.get("oci_region") or "us-ashburn-1").strip() or None,
+                shape=str(payload.get("oci_shape") or "VM.Standard.A1.Flex").strip() or None,
+                tunnel_mode=str(payload.get("oci_tunnel_mode") or "wireguard").strip(),
+                public_ipv4=str(payload.get("oci_public_ipv4") or "").strip() or None,
+            )
+
         record = AssetRecord(
             id=asset_id,
             name=name,
@@ -241,6 +255,7 @@ class SavageWebApp:
             description=description,
             required_credentials=tuple(req_creds),
             deployment=deployment,
+            oci=oci_cfg,
             tags=tags,
         )
         self.registry.register_asset(record, overwrite=overwrite)
@@ -379,6 +394,13 @@ class SavageWebApp:
     def plan_site(self, asset_id: str) -> dict[str, Any]:
         return self.orchestrator.plan_site(asset_id, dry_run=True)
 
+    def plan_oci(self, asset_id: str) -> dict[str, Any]:
+        asset = self.registry.get_asset(asset_id)
+        if not asset.oci:
+            raise PipelineError(f"Asset '{asset_id}' has no OCI endpoint configuration")
+        cfg = resolve_oci_config(self.vault, endpoint=asset.oci)
+        return build_oci_tunnel_plan(cfg, asset.oci, instance_name=asset.id)
+
     def deploy_site(self, asset_id: str, options: dict[str, Any]) -> dict[str, Any]:
         return self.orchestrator.deploy_site(
             asset_id,
@@ -448,7 +470,7 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
         return data
 
     def _handle_error(self, exc: Exception) -> None:
-        if isinstance(exc, (RegistryError, RegistryValidationError, ValueError, PipelineError)):
+        if isinstance(exc, (RegistryError, RegistryValidationError, ValueError, PipelineError, OciError)):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         elif isinstance(exc, MissingCredentialError):
             self._send_json(
@@ -509,6 +531,10 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/assets/") and path.endswith("/plan"):
                 asset_id = unquote(path.split("/")[3])
                 self._send_json(HTTPStatus.OK, self.app.plan_site(asset_id))
+                return
+            if path.startswith("/api/assets/") and path.endswith("/oci/plan"):
+                asset_id = unquote(path.split("/")[3])
+                self._send_json(HTTPStatus.OK, self.app.plan_oci(asset_id))
                 return
             if path.startswith("/api/assets/") and path.endswith("/cloudflare/status"):
                 asset_id = unquote(path.split("/")[3])

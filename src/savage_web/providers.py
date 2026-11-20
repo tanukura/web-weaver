@@ -60,7 +60,68 @@ PROVIDER_CREDENTIALS: tuple[CredentialSpec, ...] = (
     ),
 )
 
-PROVIDER_BY_KEY: dict[str, CredentialSpec] = {spec.key: spec for spec in PROVIDER_CREDENTIALS}
+OCI_CREDENTIALS: tuple[CredentialSpec, ...] = (
+    CredentialSpec(
+        key="OCI_TENANCY_OCID",
+        provider="Oracle Cloud",
+        label="OCI Tenancy OCID",
+        manage_url="https://cloud.oracle.com/tenancy",
+        console_url="https://cloud.oracle.com/",
+        scopes_hint="Profile menu -> Tenancy (ocid1.tenancy.oc1..)",
+    ),
+    CredentialSpec(
+        key="OCI_USER_OCID",
+        provider="Oracle Cloud",
+        label="OCI User OCID",
+        manage_url="https://cloud.oracle.com/identity/domains/my-profile/api-keys",
+        console_url="https://cloud.oracle.com/",
+        scopes_hint="Profile menu -> User settings (ocid1.user.oc1..)",
+    ),
+    CredentialSpec(
+        key="OCI_COMPARTMENT_OCID",
+        provider="Oracle Cloud",
+        label="OCI Compartment OCID",
+        manage_url="https://cloud.oracle.com/identity/compartments",
+        console_url="https://cloud.oracle.com/",
+        scopes_hint="Identity & Security -> Compartments (or root tenancy OCID)",
+    ),
+    CredentialSpec(
+        key="OCI_REGION",
+        provider="Oracle Cloud",
+        label="OCI Home Region",
+        manage_url="https://cloud.oracle.com/regions",
+        console_url="https://cloud.oracle.com/",
+        scopes_hint="Always Free home region (e.g. us-ashburn-1, us-chicago-1, us-phoenix-1)",
+    ),
+    CredentialSpec(
+        key="OCI_FINGERPRINT",
+        provider="Oracle Cloud",
+        label="OCI API Key Fingerprint",
+        manage_url="https://cloud.oracle.com/identity/domains/my-profile/api-keys",
+        console_url="https://cloud.oracle.com/",
+        scopes_hint="Colon-separated MD5 fingerprint shown after uploading PEM public key",
+    ),
+    CredentialSpec(
+        key="OCI_KEY_FILE",
+        provider="Oracle Cloud",
+        label="OCI Private Key Path (.pem)",
+        manage_url="https://cloud.oracle.com/identity/domains/my-profile/api-keys",
+        console_url="https://cloud.oracle.com/",
+        scopes_hint="Local filesystem path to RSA >=2048-bit private key .pem (never commit to Git)",
+    ),
+    CredentialSpec(
+        key="OCI_PRIVATE_KEY_PEM",
+        provider="Oracle Cloud",
+        label="OCI Private Key PEM (Vault)",
+        manage_url="https://cloud.oracle.com/identity/domains/my-profile/api-keys",
+        console_url="https://cloud.oracle.com/",
+        scopes_hint="Optional: store RSA PEM private key directly in encrypted vault instead of disk path",
+    ),
+)
+
+PROVIDER_BY_KEY: dict[str, CredentialSpec] = {
+    spec.key: spec for spec in (*PROVIDER_CREDENTIALS, *OCI_CREDENTIALS)
+}
 
 PROVIDER_QUICK_LINKS: tuple[dict[str, str], ...] = (
     {
@@ -87,6 +148,16 @@ PROVIDER_QUICK_LINKS: tuple[dict[str, str], ...] = (
         "label": "GitHub Tokens",
         "provider": "GitHub",
         "url": "https://github.com/settings/tokens",
+    },
+    {
+        "label": "OCI API Keys",
+        "provider": "Oracle Cloud",
+        "url": "https://cloud.oracle.com/identity/domains/my-profile/api-keys",
+    },
+    {
+        "label": "OCI Compute",
+        "provider": "Oracle Cloud",
+        "url": "https://cloud.oracle.com/compute/instances",
     },
 )
 

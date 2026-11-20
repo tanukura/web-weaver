@@ -40,7 +40,7 @@
           "name": { "type": "string", "minLength": 1 },
           "asset_type": {
             "type": "string",
-            "enum": ["web-site", "product-platform", "control-plane", "library", "service"]
+            "enum": ["web-site", "product-platform", "control-plane", "platform-endpoint", "library", "service"]
           },
           "role": { "type": "string", "minLength": 1 },
           "repo_url": { "type": "string", "minLength": 1 },
@@ -108,6 +108,19 @@
               },
               "control_plane_capable": { "type": "boolean" },
               "runtime_managed_externally": { "type": "boolean" }
+            }
+          },
+          "oci": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "properties": {
+              "enabled": { "type": "boolean" },
+              "region": { "type": ["string", "null"] },
+              "shape": { "type": ["string", "null"] },
+              "tunnel_mode": { "type": "string", "enum": ["wireguard", "ssh-reverse"] },
+              "public_ipv4": { "type": ["string", "null"] },
+              "ingress_ports": { "type": "array", "items": { "type": "integer" } },
+              "config_profile": { "type": "string" }
             }
           },
           "tags": {

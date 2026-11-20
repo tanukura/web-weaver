@@ -7,9 +7,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 SLUG_RE = re.compile(r"^[a-z0-9-]+$")
-VALID_ASSET_TYPES = frozenset({"web-site", "product-platform", "control-plane", "library", "service"})
+VALID_ASSET_TYPES = frozenset(
+    {"web-site", "product-platform", "control-plane", "platform-endpoint", "library", "service"}
+)
 VALID_STATUSES = frozenset({"active", "registered", "planned", "archived"})
 VALID_SSL_MODES = frozenset({"flexible", "full", "strict"})
+VALID_OCI_TUNNEL_MODES = frozenset({"wireguard", "ssh-reverse"})
 
 
 class RegistryValidationError(ValueError):
@@ -200,8 +203,53 @@ class DeploymentConfig:
 
 
 @dataclass(frozen=True)
+class OciEndpointConfig:
+    """Oracle Cloud Infrastructure Always Free ingress & tunnel relay settings."""
+
+    enabled: bool = False
+    region: str | None = "us-ashburn-1"
+    shape: str | None = "VM.Standard.A1.Flex"
+    tunnel_mode: str = "wireguard"
+    public_ipv4: str | None = None
+    ingress_ports: tuple[int, ...] = (80, 443, 51820)
+    config_profile: str = "DEFAULT"
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> OciEndpointConfig:
+        tunnel_mode = _require_non_empty(raw.get("tunnel_mode", "wireguard"), "oci.tunnel_mode")
+        if tunnel_mode not in VALID_OCI_TUNNEL_MODES:
+            raise RegistryValidationError(f"Invalid oci.tunnel_mode: {tunnel_mode!r}")
+        ports_raw = raw.get("ingress_ports")
+        ports = (
+            tuple(int(p) for p in ports_raw if isinstance(p, int) or str(p).isdigit())
+            if isinstance(ports_raw, list)
+            else (80, 443, 51820)
+        )
+        return cls(
+            enabled=bool(raw.get("enabled", False)),
+            region=str(raw.get("region") or "").strip() or None,
+            shape=str(raw.get("shape") or "").strip() or None,
+            tunnel_mode=tunnel_mode,
+            public_ipv4=str(raw.get("public_ipv4") or "").strip() or None,
+            ingress_ports=ports,
+            config_profile=_require_non_empty(raw.get("config_profile", "DEFAULT"), "oci.config_profile"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "region": self.region,
+            "shape": self.shape,
+            "tunnel_mode": self.tunnel_mode,
+            "public_ipv4": self.public_ipv4,
+            "ingress_ports": list(self.ingress_ports),
+            "config_profile": self.config_profile,
+        }
+
+
+@dataclass(frozen=True)
 class AssetRecord:
-    """Registered company repository, product, or web site."""
+    """Registered company repository, product, platform endpoint, or web site."""
 
     id: str
     name: str
@@ -215,6 +263,7 @@ class AssetRecord:
     description: str = ""
     required_credentials: tuple[str, ...] = ()
     deployment: DeploymentConfig | None = None
+    oci: OciEndpointConfig | None = None
     integration: dict[str, Any] | None = None
     tags: tuple[str, ...] = field(default_factory=tuple)
 
@@ -232,6 +281,8 @@ class AssetRecord:
             )
         dep_raw = raw.get("deployment")
         deployment = DeploymentConfig.from_dict(dep_raw) if isinstance(dep_raw, dict) else None
+        oci_raw = raw.get("oci")
+        oci = OciEndpointConfig.from_dict(oci_raw) if isinstance(oci_raw, dict) else None
         req_creds = tuple(str(k).strip() for k in raw.get("required_credentials", []) if str(k).strip())
         tags = tuple(str(t).strip() for t in raw.get("tags", []) if str(t).strip())
         integration = raw.get("integration")
@@ -251,6 +302,7 @@ class AssetRecord:
             description=str(raw.get("description") or "").strip(),
             required_credentials=req_creds,
             deployment=deployment,
+            oci=oci,
             integration=dict(integration) if integration is not None else None,
             tags=tags,
         )
@@ -269,6 +321,7 @@ class AssetRecord:
             "description": self.description,
             "required_credentials": list(self.required_credentials),
             "deployment": self.deployment.to_dict() if self.deployment else None,
+            "oci": self.oci.to_dict() if self.oci else None,
             "integration": self.integration,
             "tags": list(self.tags),
         }

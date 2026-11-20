@@ -451,7 +451,13 @@
       identity.className = "asset-identity";
       const icon = document.createElement("div");
       icon.className = "asset-icon";
-      icon.textContent = asset.deployment ? "WEB" : asset.asset_type === "control-plane" ? "CP" : "APP";
+      icon.textContent = asset.deployment
+        ? "WEB"
+        : asset.oci
+        ? "OCI"
+        : asset.asset_type === "control-plane"
+        ? "CP"
+        : "APP";
 
       const titleGroup = document.createElement("div");
       titleGroup.className = "asset-title-group";
@@ -595,6 +601,24 @@
       secDep.appendChild(kvDep);
       body.appendChild(secDep);
 
+      if (asset.oci || asset.asset_type === "platform-endpoint") {
+        const oci = asset.oci || {};
+        const secOci = document.createElement("div");
+        secOci.className = "asset-section";
+        secOci.innerHTML = '<div class="asset-section-title">Platform Endpoint · Oracle Cloud Infrastructure (OCI)</div>';
+        const kvOci = document.createElement("div");
+        kvOci.className = "kv-grid";
+        kvOci.appendChild(makeKvItem("OCI Enabled", oci.enabled ?? null));
+        kvOci.appendChild(makeKvItem("OCI Region", oci.region ?? null));
+        kvOci.appendChild(makeKvItem("Compute Shape", oci.shape ?? null));
+        kvOci.appendChild(makeKvItem("Tunnel Mode", oci.tunnel_mode ?? null));
+        kvOci.appendChild(makeKvItem("Public IPv4", oci.public_ipv4 ?? null));
+        kvOci.appendChild(makeKvItem("Ingress Ports", oci.ingress_ports ?? null));
+        kvOci.appendChild(makeKvItem("Config Profile", oci.config_profile ?? null));
+        secOci.appendChild(kvOci);
+        body.appendChild(secOci);
+      }
+
       card.appendChild(body);
 
       // Footer Toolbar
@@ -632,6 +656,17 @@
           asset_id: asset.id,
         });
       });
+
+      if (asset.oci) {
+        mkBtn(rightBtns, "Plan OCI Tunnel", "btn-secondary", async () => {
+          try {
+            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/oci/plan`);
+            setConsole(`OCI Tunnel Plan · ${asset.id}`, res, true);
+          } catch (err) {
+            setConsole(`OCI Plan Error · ${asset.id}`, { error: err.message }, true);
+          }
+        });
+      }
 
       if (asset.deployment) {
         mkBtn(rightBtns, "Plan", "btn-secondary", async () => {
@@ -897,6 +932,17 @@
       form.elements.description.value = asset.description || "";
       form.elements.required_credentials.value = (asset.required_credentials || []).join(", ");
       form.elements.tags.value = (asset.tags || []).join(", ");
+      if (asset.oci) {
+        mkBtn(rightBtns, "Plan OCI Tunnel", "btn-secondary", async () => {
+          try {
+            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/oci/plan`);
+            setConsole(`OCI Tunnel Plan · ${asset.id}`, res, true);
+          } catch (err) {
+            setConsole(`OCI Plan Error · ${asset.id}`, { error: err.message }, true);
+          }
+        });
+      }
+
       if (asset.deployment) {
         const cr = asset.deployment.cloud_run || {};
         const cf = asset.deployment.cloudflare || {};
