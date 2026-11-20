@@ -24,6 +24,7 @@ param(
     [switch]$SkipInstall,
     [switch]$SkipVerify,
     [switch]$NoPrompt,
+    [switch]$RotateKeys,
     [string[]]$Keys,
     [switch]$DryRun
 )
@@ -74,7 +75,18 @@ function Read-SecretValue {
     $bstr = [System.IntPtr]::Zero
     try {
         $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-        return [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+        $raw = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+        if ($null -eq $raw) { return "" }
+        $clean = $raw.Trim()
+        if ($clean.StartsWith("$KeyName=")) {
+            $clean = $clean.Substring($KeyName.Length + 1).Trim()
+        }
+        if (($clean.StartsWith('"') -and $clean.EndsWith('"')) -or ($clean.StartsWith("'") -and $clean.EndsWith("'"))) {
+            if ($clean.Length -ge 2) {
+                $clean = $clean.Substring(1, $clean.Length - 2).Trim()
+            }
+        }
+        return $clean
     }
     finally {
         if ($bstr -ne [System.IntPtr]::Zero) {
@@ -147,12 +159,23 @@ try {
 
     $report = $checkJson | ConvertFrom-Json
     $missing = @($report.missing_keys)
+    $keysToPrompt = if ($RotateKeys) {
+        @($report.statuses | ForEach-Object { $_.key })
+    }
+    else {
+        $missing
+    }
 
-    if ($missing.Count -eq 0) {
+    if ($keysToPrompt.Count -eq 0) {
         Write-Host "All required credentials are already stored." -ForegroundColor Green
     }
     else {
-        Write-Host ("Missing credentials: " + ($missing -join ", ")) -ForegroundColor Yellow
+        if ($RotateKeys) {
+            Write-Host ("Updating credentials (-RotateKeys): " + ($keysToPrompt -join ", ")) -ForegroundColor Yellow
+        }
+        else {
+            Write-Host ("Missing credentials: " + ($keysToPrompt -join ", ")) -ForegroundColor Yellow
+        }
         $ghAuthed = $false
         if (Get-Command gh -ErrorAction SilentlyContinue) {
             $oldErr = $ErrorActionPreference
@@ -162,7 +185,7 @@ try {
             $ErrorActionPreference = $oldErr
         }
 
-        foreach ($keyName in $missing) {
+        foreach ($keyName in $keysToPrompt) {
             if ($DryRun) {
                 Write-Host "[DRY-RUN] Would prompt securely for '$keyName' and store via: savage-web keys set $keyName --stdin"
                 continue
@@ -210,7 +233,28 @@ try {
             Write-Step "Verifying Cloudflare API token"
             $cfExit = Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "pipeline", "cloudflare", "verify", "--no-prompt") -AllowFailure
             if ($cfExit -ne 0) {
-                Write-Warning "Cloudflare rejected CF_API_TOKEN. Ensure you created a Cloudflare API Token (not Global API Key) and update it with: savage-web keys set CF_API_TOKEN"
+                Write-Warning "Cloudflare rejected the stored CF_API_TOKEN (must be a Cloudflare API Token, not Global API Key)."
+                if (-not $NoPrompt) {
+                    $retry = Read-Host -Prompt "Re-enter CF_API_TOKEN now? (y/N)"
+                    if ($retry -match "^[yY]") {
+                        $newToken = Read-SecretValue -KeyName "CF_API_TOKEN"
+                        if (-not [string]::IsNullOrWhiteSpace($newToken)) {
+                            $prev = $ErrorActionPreference
+                            $ErrorActionPreference = "Continue"
+                            try {
+                                $newToken | & $PythonExe -m savage_web --root $RepoRoot keys set CF_API_TOKEN --stdin
+                            }
+                            finally {
+                                $ErrorActionPreference = $prev
+                                $newToken = $null
+                            }
+                            $cfExit = Invoke-Native -Exe $PythonExe -CmdArgs @("-m", "savage_web", "--root", $RepoRoot, "pipeline", "cloudflare", "verify", "--no-prompt") -AllowFailure
+                            if ($cfExit -ne 0) {
+                                Write-Warning "Cloudflare still rejected CF_API_TOKEN. Update later via: savage-web keys set CF_API_TOKEN"
+                            }
+                        }
+                    }
+                }
             }
         }
     }
