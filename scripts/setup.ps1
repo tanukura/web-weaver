@@ -159,12 +159,12 @@ try {
 
     $report = $checkJson | ConvertFrom-Json
     $missing = @($report.missing_keys)
-    $keysToPrompt = if ($RotateKeys) {
-        @($report.statuses | ForEach-Object { $_.key })
+    $keysToPrompt = @(if ($RotateKeys) {
+        $report.statuses | ForEach-Object { $_.key }
     }
     else {
         $missing
-    }
+    })
 
     if ($keysToPrompt.Count -eq 0) {
         Write-Host "All required credentials are already stored." -ForegroundColor Green
