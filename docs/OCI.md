@@ -1,6 +1,6 @@
 # Platform Endpoint: Oracle Cloud Infrastructure (OCI)
 
-**Oracle Cloud Infrastructure (OCI)** is registered as a platform endpoint in `savage-web` (`oci-always-free` in `registry/assets.json`) to provision and manage Always Free compute instances, public IPv4 ingress points, and encrypted tunnel relays (WireGuard or SSH reverse tunnel).
+**Oracle Cloud Infrastructure (OCI)** is registered as a platform endpoint (`platform_endpoints.oci` in `registry/assets.json`, separate from client/owner assets) in `savage-web` to provision and manage Always Free compute instances, public IPv4 ingress points, and encrypted tunnel relays (WireGuard or SSH reverse tunnel).
 
 ## 1. Required OCI API Keys & Identifiers
 
@@ -33,7 +33,7 @@ Alternatively, `savage-web` automatically falls back to reading `~/.oci/config` 
 ```powershell
 savage-web oci status
 savage-web oci verify
-savage-web oci plan oci-always-free
+savage-web oci plan
 ```
 
 Direct OCI Console Links:

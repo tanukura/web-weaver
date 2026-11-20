@@ -335,6 +335,7 @@ class AssetRegistry:
     organization: Organization
     assets: tuple[AssetRecord, ...]
     owners: tuple[OwnerRecord, ...] = ()
+    oci_endpoint: OciEndpointConfig | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AssetRegistry:
@@ -382,17 +383,26 @@ class AssetRegistry:
                 seen_owners.add(oid)
                 owners.append(OwnerRecord(id=oid, name=asset.owner, domain=None))
 
+        endpoints_raw = raw.get("platform_endpoints")
+        oci_endpoint: OciEndpointConfig | None = None
+        if isinstance(endpoints_raw, dict) and isinstance(endpoints_raw.get("oci"), dict):
+            oci_endpoint = OciEndpointConfig.from_dict(endpoints_raw["oci"])
+
         return cls(
             schema_version=version,
             organization=org,
             assets=tuple(assets),
             owners=tuple(owners),
+            oci_endpoint=oci_endpoint,
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "schema_version": self.schema_version,
             "organization": self.organization.to_dict(),
             "owners": [o.to_dict() for o in self.owners],
             "assets": [a.to_dict() for a in self.assets],
         }
+        if self.oci_endpoint is not None:
+            payload["platform_endpoints"] = {"oci": self.oci_endpoint.to_dict()}
+        return payload

@@ -27,6 +27,10 @@
             <span>Sites &amp; Assets</span>
             <span id="navAssetCount" class="nav-pill">0</span>
           </button>
+          <button type="button" class="nav-tab" data-tab="endpoints">
+            <span>Platform Endpoints</span>
+            <span id="navEndpointCount" class="nav-pill">4</span>
+          </button>
           <button type="button" class="nav-tab" data-tab="credentials">
             <span>Credentials &amp; AI Keys</span>
             <span id="navCredCount" class="nav-pill">0</span>
@@ -100,7 +104,67 @@
           <div id="assetGrid" class="asset-grid"></div>
         </section>
 
-        <!-- TAB 2: Credentials & AI Governance -->
+        <!-- TAB 2: Platform Endpoints (Infrastructure Providers) -->
+        <section id="tabEndpoints" class="tab-panel" hidden>
+          <div class="section-banner">
+            <div>
+              <h2>Platform Endpoints &amp; Infrastructure</h2>
+              <p class="muted">Shared cloud providers &amp; network functions (Cloudflare, Google Cloud, GitHub, and OCI Always Free tunnels).</p>
+            </div>
+            <button id="btnEndpointProbe" type="button" class="btn btn-secondary">Verify All Endpoints</button>
+          </div>
+
+          <div id="endpointGrid" class="cred-grid"></div>
+
+          <div class="panel" style="margin-top: 1rem;">
+            <div class="panel-head">
+              <div>
+                <h2>Oracle Cloud Infrastructure (OCI) · Always Free Tunnel Relay</h2>
+                <p class="muted">Configure public IPv4 ingress and outbound-initiated WireGuard / SSH reverse tunnels.</p>
+              </div>
+              <div class="asset-actions">
+                <button id="btnOciPlan" type="button" class="btn btn-secondary btn-sm">Plan OCI Tunnel</button>
+                <button id="btnOciKeys" type="button" class="btn btn-ghost btn-sm">Configure OCI Keys</button>
+              </div>
+            </div>
+            <form id="ociEndpointForm" class="form-grid">
+              <label class="checkbox-inline full">
+                <input id="ociEnabled" type="checkbox" />
+                Enable OCI Platform Endpoint (`OCI_PLATFORM_ENABLED`)
+              </label>
+              <label>Home Region
+                <input id="ociRegion" value="us-ashburn-1" placeholder="us-ashburn-1" />
+              </label>
+              <label>Always Free Compute Shape
+                <select id="ociShape">
+                  <option value="VM.Standard.A1.Flex">VM.Standard.A1.Flex (Ampere ARM)</option>
+                  <option value="VM.Standard.E2.1.Micro">VM.Standard.E2.1.Micro (AMD x86)</option>
+                </select>
+              </label>
+              <label>Tunnel Mode
+                <select id="ociTunnelMode">
+                  <option value="wireguard">WireGuard (outbound-initiated)</option>
+                  <option value="ssh-reverse">SSH Reverse Tunnel</option>
+                </select>
+              </label>
+              <label>Public IPv4 Ingress (optional)
+                <input id="ociPublicIpv4" placeholder="129.x.x.x" />
+              </label>
+              <label>Ingress Ports (comma-separated)
+                <input id="ociIngressPorts" value="80, 443, 51820" />
+              </label>
+              <label>OCI Config Profile
+                <input id="ociProfile" value="DEFAULT" />
+              </label>
+              <div class="full" style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; margin-top:0.35rem;">
+                <span id="ociResolvedSummary" class="muted">Inspecting OCI config…</span>
+                <button type="submit" class="btn btn-primary btn-sm">Save OCI Settings</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- TAB 3: Credentials & AI Governance -->
         <section id="tabCredentials" class="tab-panel" hidden>
           <div class="section-banner">
             <div>
@@ -112,7 +176,13 @@
 
           <div class="panel">
             <div class="panel-head-inline">
-              <span class="section-label">Provider API Consoles</span>
+              <div class="segmented" role="group" aria-label="Provider filter">
+                <button type="button" class="seg-btn active" data-cred-provider="all">All</button>
+                <button type="button" class="seg-btn" data-cred-provider="Cloudflare">Cloudflare</button>
+                <button type="button" class="seg-btn" data-cred-provider="Google Cloud">Google Cloud</button>
+                <button type="button" class="seg-btn" data-cred-provider="GitHub">GitHub</button>
+                <button type="button" class="seg-btn" data-cred-provider="Oracle Cloud">OCI</button>
+              </div>
               <span id="credScopeBanner" class="scope-pill">Scope: All Tenants</span>
             </div>
             <div id="providerLinks" class="provider-links"></div>

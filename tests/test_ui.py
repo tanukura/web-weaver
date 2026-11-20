@@ -134,10 +134,20 @@ def test_ui_serves_pages_and_never_leaks_secrets(tmp_path: Path, monkeypatch) ->
         assert dry["dry_run"] is True
         assert dry["asset_id"] == "fabl-forge-web"
 
-        code, oci_plan = _http_json(f"{base}/api/assets/oci-always-free/oci/plan")
+        code, oci_plan = _http_json(f"{base}/api/endpoints/oci/plan")
         assert code == 200
         assert oci_plan["provider"] == "oci"
         assert oci_plan["tunnel_mode"] == "wireguard"
+
+        code, oci_saved = _http_json(
+            f"{base}/api/endpoints/oci",
+            method="POST",
+            body={"enabled": True, "region": "us-chicago-1", "tunnel_mode": "ssh-reverse"},
+        )
+        assert code == 200
+        assert oci_saved["enabled"] is True
+        assert oci_saved["region"] == "us-chicago-1"
+        assert oci_saved["tunnel_mode"] == "ssh-reverse"
 
         code, created = _http_json(
             f"{base}/api/assets",

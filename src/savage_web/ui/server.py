@@ -22,7 +22,12 @@ from ..credentials.workflow import MissingCredentialError, check_keys, ensure_se
 from ..pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
 from ..pipeline.oci import OciError, build_oci_tunnel_plan, resolve_oci_config
 from ..pipeline.orchestrator import DeploymentOrchestrator, PipelineError
-from ..providers import PROVIDER_CREDENTIALS, PROVIDER_QUICK_LINKS, describe_credential_key
+from ..providers import (
+    OCI_CREDENTIALS,
+    PROVIDER_CREDENTIALS,
+    PROVIDER_QUICK_LINKS,
+    describe_credential_key,
+)
 from ..registry.models import (
     AssetRecord,
     CloudflareConfig,
@@ -113,7 +118,7 @@ class SavageWebApp:
         return key
 
     def _collect_credential_keys(self, policy_map: dict[str, Any]) -> list[str]:
-        keys: list[str] = [spec.key for spec in PROVIDER_CREDENTIALS]
+        keys: list[str] = [spec.key for spec in (*PROVIDER_CREDENTIALS, *OCI_CREDENTIALS)]
         for asset in self.registry.list_assets():
             for key in asset.required_credentials:
                 if key not in keys:
@@ -127,10 +132,16 @@ class SavageWebApp:
         reg = self.registry.load()
         policy_map = self.policies.load_all()
         key_report = check_keys(self._collect_credential_keys(policy_map), store=self.vault)
+        oci_endpoint = reg.oci_endpoint or OciEndpointConfig()
+        oci_resolved = resolve_oci_config(self.vault, endpoint=oci_endpoint)
         return {
             "runtime": "docker" if os.path.exists("/.dockerenv") else "host",
             "organization": reg.organization.to_dict(),
             "owners": [o.to_dict() for o in reg.owners],
+            "platform_endpoints": {
+                "oci": oci_endpoint.to_dict(),
+            },
+            "oci_resolved": oci_resolved.to_dict(),
             "ui_settings": self.get_ui_settings(),
             "storage": self.vault.describe(),
             "provider_links": list(PROVIDER_QUICK_LINKS),
@@ -394,12 +405,40 @@ class SavageWebApp:
     def plan_site(self, asset_id: str) -> dict[str, Any]:
         return self.orchestrator.plan_site(asset_id, dry_run=True)
 
-    def plan_oci(self, asset_id: str) -> dict[str, Any]:
-        asset = self.registry.get_asset(asset_id)
-        if not asset.oci:
-            raise PipelineError(f"Asset '{asset_id}' has no OCI endpoint configuration")
-        cfg = resolve_oci_config(self.vault, endpoint=asset.oci)
-        return build_oci_tunnel_plan(cfg, asset.oci, instance_name=asset.id)
+    def plan_oci(self, asset_id: str | None = None) -> dict[str, Any]:
+        reg = self.registry.load()
+        endpoint = reg.oci_endpoint or OciEndpointConfig()
+        instance_name = "savage-web-relay"
+        if asset_id:
+            asset = self.registry.get_asset(asset_id)
+            if asset.oci:
+                endpoint = asset.oci
+                instance_name = asset.id
+        cfg = resolve_oci_config(self.vault, endpoint=endpoint)
+        return build_oci_tunnel_plan(cfg, endpoint, instance_name=instance_name)
+
+    def update_oci_endpoint(self, payload: dict[str, Any]) -> dict[str, Any]:
+        ports_raw = payload.get("ingress_ports")
+        if isinstance(ports_raw, str):
+            ports = [int(p.strip()) for p in ports_raw.split(",") if p.strip().isdigit()]
+        elif isinstance(ports_raw, list):
+            ports = [int(p) for p in ports_raw]
+        else:
+            ports = [80, 443, 51820]
+
+        endpoint = OciEndpointConfig.from_dict(
+            {
+                "enabled": bool(payload.get("enabled", False)),
+                "region": payload.get("region") or "us-ashburn-1",
+                "shape": payload.get("shape") or "VM.Standard.A1.Flex",
+                "tunnel_mode": payload.get("tunnel_mode") or "wireguard",
+                "public_ipv4": payload.get("public_ipv4") or None,
+                "ingress_ports": ports,
+                "config_profile": payload.get("config_profile") or "DEFAULT",
+            }
+        )
+        self.registry.update_oci_endpoint(endpoint)
+        return endpoint.to_dict()
 
     def deploy_site(self, asset_id: str, options: dict[str, Any]) -> dict[str, Any]:
         return self.orchestrator.deploy_site(
@@ -528,6 +567,9 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
             if path == "/api/cloudflare/verify":
                 self._send_json(HTTPStatus.OK, self.app.verify_cloudflare())
                 return
+            if path == "/api/endpoints/oci/plan":
+                self._send_json(HTTPStatus.OK, self.app.plan_oci())
+                return
             if path.startswith("/api/assets/") and path.endswith("/oci/plan"):
                 asset_id = unquote(path.split("/")[3])
                 self._send_json(HTTPStatus.OK, self.app.plan_oci(asset_id))
@@ -559,6 +601,9 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/settings":
                 self._send_json(HTTPStatus.OK, self.app.update_ui_settings(body))
+                return
+            if path == "/api/endpoints/oci":
+                self._send_json(HTTPStatus.OK, self.app.update_oci_endpoint(body))
                 return
             if path == "/api/keys":
                 key = str(body.get("key") or "").strip()

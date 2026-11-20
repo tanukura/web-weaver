@@ -7,7 +7,15 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
-from .models import AssetRecord, AssetRegistry, Organization, OwnerRecord, RegistryValidationError, slugify_owner
+from .models import (
+    AssetRecord,
+    AssetRegistry,
+    OciEndpointConfig,
+    Organization,
+    OwnerRecord,
+    RegistryValidationError,
+    slugify_owner,
+)
 
 
 class RegistryError(RuntimeError):
@@ -91,6 +99,7 @@ class RegistryStore:
             organization=reg.organization,
             assets=tuple(assets),
             owners=tuple(owners),
+            oci_endpoint=reg.oci_endpoint,
         )
         self.save(updated)
         return updated
@@ -111,6 +120,20 @@ class RegistryStore:
             organization=reg.organization,
             assets=reg.assets,
             owners=tuple(owners),
+            oci_endpoint=reg.oci_endpoint,
+        )
+        self.save(updated)
+        return updated
+
+    def update_oci_endpoint(self, endpoint: OciEndpointConfig) -> AssetRegistry:
+        """Persist updated OCI platform endpoint settings."""
+        reg = self.load()
+        updated = AssetRegistry(
+            schema_version=reg.schema_version,
+            organization=reg.organization,
+            assets=reg.assets,
+            owners=reg.owners,
+            oci_endpoint=endpoint,
         )
         self.save(updated)
         return updated

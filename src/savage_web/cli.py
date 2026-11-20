@@ -588,7 +588,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ov = oci_sub.add_parser("verify", help="Validate OCI OCIDs, key file, and regional reachability")
     p_ov.add_argument("--json", action="store_true")
     p_op = oci_sub.add_parser("plan", help="Preview OCI Always Free compute & tunnel relay plan")
-    p_op.add_argument("asset_id", nargs="?", default="oci-always-free")
+    p_op.add_argument("--instance-name", default="savage-web-relay")
     p_op.add_argument("--json", action="store_true")
     p_ok = oci_sub.add_parser("keygen", help="Generate 2048-bit RSA PEM API keypair outside Git")
     p_ok.add_argument("--out-dir", type=Path, default=None)
@@ -599,10 +599,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_oci(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVault) -> int:
+    from .registry.models import OciEndpointConfig
+
     registry = RegistryStore(paths.registry_file)
+    endpoint = registry.load().oci_endpoint or OciEndpointConfig()
     if args.oci_cmd == "status":
-        oci_assets = [a for a in registry.list_assets() if a.oci is not None]
-        endpoint = oci_assets[0].oci if oci_assets else None
         cfg = resolve_oci_config(vault, endpoint=endpoint)
         payload = cfg.to_dict()
         if args.json:
@@ -626,15 +627,12 @@ def _cmd_oci(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVault
         return 0 if res.get("connected") else 1
 
     if args.oci_cmd == "plan":
-        asset = registry.get_asset(args.asset_id)
-        if not asset.oci:
-            raise PipelineError(f"Asset '{args.asset_id}' has no OCI endpoint configuration")
-        cfg = resolve_oci_config(vault, endpoint=asset.oci)
-        plan = build_oci_tunnel_plan(cfg, asset.oci, instance_name=asset.id)
+        cfg = resolve_oci_config(vault, endpoint=endpoint)
+        plan = build_oci_tunnel_plan(cfg, endpoint, instance_name=args.instance_name)
         if args.json:
             _print_json(plan)
         else:
-            print(f"OCI Plan ({asset.id}): region={plan['region']} shape={plan['shape']} mode={plan['tunnel_mode']}")
+            print(f"OCI Plan ({args.instance_name}): region={plan['region']} shape={plan['shape']} mode={plan['tunnel_mode']}")
             print(f"  Tunnel: {plan['tunnel_command']}")
             for cmd in plan["commands"]:
                 print(f"  $ {' '.join(cmd)}")

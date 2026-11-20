@@ -13,11 +13,11 @@ from savage_web.registry.store import RegistryStore
 
 def test_seed_registry_includes_oci_endpoint() -> None:
     paths = PlatformPaths.discover()
-    asset = RegistryStore(paths.registry_file).get_asset("oci-always-free")
-    assert asset.asset_type == "platform-endpoint"
-    assert asset.oci is not None
-    assert asset.oci.tunnel_mode == "wireguard"
-    assert "OCI_TENANCY_OCID" in asset.required_credentials
+    reg = RegistryStore(paths.registry_file).load()
+    assert all(a.asset_type != "platform-endpoint" for a in reg.assets)
+    assert reg.oci_endpoint is not None
+    assert reg.oci_endpoint.tunnel_mode == "wireguard"
+    assert reg.oci_endpoint.region == "us-ashburn-1"
 
 
 def test_resolve_oci_config_validates_ocids_fingerprint_and_keyfile(

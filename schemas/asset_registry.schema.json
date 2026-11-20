@@ -16,6 +16,25 @@
         "domain": { "type": "string", "minLength": 1 }
       }
     },
+    "platform_endpoints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "oci": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "region": { "type": ["string", "null"] },
+            "shape": { "type": ["string", "null"] },
+            "tunnel_mode": { "type": "string", "enum": ["wireguard", "ssh-reverse"] },
+            "public_ipv4": { "type": ["string", "null"] },
+            "ingress_ports": { "type": "array", "items": { "type": "integer" } },
+            "config_profile": { "type": "string" }
+          }
+        }
+      }
+    },
     "owners": {
       "type": "array",
       "items": {

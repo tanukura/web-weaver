@@ -2,12 +2,13 @@
   const state = {
     data: null,
     connectivity: null,
-    activeTab: "overview", // overview | credentials | activity
+    activeTab: "overview", // overview | endpoints | credentials | activity
     selectedOwnerId: null, // null = All Clients
     selectedAssetId: null,
     collapsedOwners: new Set(),
     typeFilter: "all",
     siteHealthFilter: "all", // all | up | down
+    credProviderFilter: "all",
     searchQuery: "",
     refreshTimerId: null,
   };
@@ -30,6 +31,7 @@
       b.classList.toggle("active", b.dataset.tab === tabName);
     });
     el("tabOverview").hidden = tabName !== "overview";
+    el("tabEndpoints").hidden = tabName !== "endpoints";
     el("tabCredentials").hidden = tabName !== "credentials";
     el("tabActivity").hidden = tabName !== "activity";
   }
@@ -342,8 +344,13 @@
       btn.textContent = `${name.replace("_", " ")}: ${info.connected ? "connected" : info.status}`;
       btn.title = info.detail || "";
       btn.addEventListener("click", () => {
-        if (!info.connected && info.fix_key) openCredModal(info.fix_key);
-        else setConsole(`Connectivity · ${name}`, info, true);
+        if (name === "oci") {
+          switchTab("endpoints");
+        } else if (!info.connected && info.fix_key) {
+          openCredModal(info.fix_key);
+        } else {
+          setConsole(`Connectivity · ${name}`, info, true);
+        }
       });
       strip.appendChild(btn);
     }
@@ -760,6 +767,9 @@
 
     const q = state.searchQuery.trim().toLowerCase();
     const filtered = (credentials || []).filter((item) => {
+      if (state.credProviderFilter !== "all" && item.provider !== state.credProviderFilter) {
+        return false;
+      }
       if (q && !`${item.key} ${item.provider || ""}`.toLowerCase().includes(q)) return false;
       if (!state.selectedOwnerId && !state.selectedAssetId) return true;
       if (item.scope_type === "global" || !item.scope_type) return true;
@@ -993,6 +1003,90 @@
     }
   }
 
+  function renderEndpoints(data, conn) {
+    const grid = el("endpointGrid");
+    grid.innerHTML = "";
+    const providers = (conn && conn.providers) || {};
+    const defs = [
+      {
+        id: "cloudflare",
+        title: "Cloudflare",
+        role: "Edge Workers, Canonical Routing & Proxied DNS",
+        url: "https://dash.cloudflare.com/?to=/:account/api-tokens",
+        fixKey: "CF_API_TOKEN",
+      },
+      {
+        id: "google_cloud",
+        title: "Google Cloud",
+        role: "Cloud Run Builds, Deploys & Origin Routing",
+        url: "https://console.cloud.google.com/apis/credentials",
+        fixKey: "GOOGLE_API_KEY",
+      },
+      {
+        id: "github",
+        title: "GitHub",
+        role: "Git Repository Sources & CI Workflows",
+        url: "https://github.com/settings/tokens",
+        fixKey: "GITHUB_TOKEN",
+      },
+      {
+        id: "oci",
+        title: "Oracle Cloud (OCI)",
+        role: "Always Free Compute, Public IPv4 Ingress & Tunnel Relays",
+        url: "https://cloud.oracle.com/identity/domains/my-profile/api-keys",
+        fixKey: "OCI_TENANCY_OCID",
+      },
+    ];
+
+    for (const d of defs) {
+      const info = providers[d.id] || { status: "unknown", connected: false, detail: "Click Verify All Endpoints to probe." };
+      const card = document.createElement("div");
+      card.className = "cred-card";
+      card.innerHTML = `
+        <div class="cred-card-top">
+          <div>
+            <strong>${d.title}</strong>
+            <div class="muted">${d.role}</div>
+          </div>
+          <span class="chip ${info.connected ? "ok" : info.status === "missing_credentials" ? "miss" : info.status === "disabled" ? "" : "err"}">${info.connected ? "CONNECTED" : (info.status || "PENDING").toUpperCase()}</span>
+        </div>
+        <div class="muted">${info.detail || ""}</div>
+      `;
+      const foot = document.createElement("div");
+      foot.className = "cred-card-footer";
+      const link = document.createElement("a");
+      link.className = "cred-inline-link";
+      link.href = d.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Provider Console ↗";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-ghost btn-sm";
+      btn.textContent = "Configure Key";
+      btn.addEventListener("click", () => openCredModal(d.fixKey));
+      foot.appendChild(link);
+      foot.appendChild(btn);
+      card.appendChild(foot);
+      grid.appendChild(card);
+    }
+
+    const ociEp = (data.platform_endpoints && data.platform_endpoints.oci) || {};
+    const ociRes = data.oci_resolved || {};
+    el("ociEnabled").checked = Boolean(ociEp.enabled);
+    el("ociRegion").value = ociEp.region || "us-ashburn-1";
+    el("ociShape").value = ociEp.shape || "VM.Standard.A1.Flex";
+    el("ociTunnelMode").value = ociEp.tunnel_mode || "wireguard";
+    el("ociPublicIpv4").value = ociEp.public_ipv4 || "";
+    el("ociIngressPorts").value = (ociEp.ingress_ports || [80, 443, 51820]).join(", ");
+    el("ociProfile").value = ociEp.config_profile || "DEFAULT";
+
+    const missing = ociRes.missing_fields || [];
+    el("ociResolvedSummary").textContent = ociRes.ready
+      ? `OCI Ready (${ociRes.region}) · Key file ${ociRes.key_file_exists ? "found" : "in vault"}`
+      : `Missing: ${missing.join(", ") || "none"}`;
+  }
+
   function updateView() {
     if (!state.data) return;
     el("navAssetCount").textContent = String(state.data.assets.length);
@@ -1003,6 +1097,7 @@
     renderConnectivityStrip(state.connectivity, state.data.assets);
     renderKpis(state.data.owners, state.data.assets, state.data.credentials);
     renderAssets(state.data.assets);
+    renderEndpoints(state.data, state.connectivity);
     renderCredentials(state.data.credentials, state.data.storage);
   }
 
@@ -1056,6 +1151,54 @@
       state.siteHealthFilter = btn.dataset.siteFilter;
       updateView();
     });
+  });
+  document.querySelectorAll("[data-cred-provider]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-cred-provider]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.credProviderFilter = btn.dataset.credProvider;
+      updateView();
+    });
+  });
+
+  el("btnEndpointProbe").addEventListener("click", runConnectivityCheck);
+  el("btnOciPlan").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/endpoints/oci/plan");
+      setConsole("OCI Always Free Tunnel Plan", res, true);
+    } catch (err) {
+      setConsole("OCI Plan Error", { error: err.message }, true);
+    }
+  });
+  el("btnOciKeys").addEventListener("click", () => {
+    state.credProviderFilter = "Oracle Cloud";
+    document.querySelectorAll("[data-cred-provider]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.credProvider === "Oracle Cloud");
+    });
+    updateView();
+    switchTab("credentials");
+  });
+  el("ociEndpointForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const saved = await api("/api/endpoints/oci", {
+        method: "POST",
+        body: JSON.stringify({
+          enabled: el("ociEnabled").checked,
+          region: el("ociRegion").value.trim(),
+          shape: el("ociShape").value,
+          tunnel_mode: el("ociTunnelMode").value,
+          public_ipv4: el("ociPublicIpv4").value.trim() || null,
+          ingress_ports: el("ociIngressPorts").value,
+          config_profile: el("ociProfile").value.trim() || "DEFAULT",
+        }),
+      });
+      setConsole("Saved OCI Endpoint Settings", saved, true);
+      await refresh();
+      await runConnectivityCheck();
+    } catch (err) {
+      setConsole("OCI Settings Error", { error: err.message }, true);
+    }
   });
 
   el("quickSearch").addEventListener("input", (e) => {

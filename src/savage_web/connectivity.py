@@ -227,8 +227,7 @@ def check_sites_connectivity(registry: RegistryStore, *, timeout: float = 8.0) -
 
 
 def check_oci_connectivity(registry: RegistryStore, vault: KeyringVault, *, timeout: float = 8.0) -> dict[str, Any]:
-    oci_assets = [a for a in registry.list_assets() if a.oci is not None]
-    endpoint = oci_assets[0].oci if oci_assets else None
+    endpoint = registry.load().oci_endpoint
     cfg = resolve_oci_config(vault, endpoint=endpoint)
     spec = PROVIDER_BY_KEY["OCI_TENANCY_OCID"]
 
