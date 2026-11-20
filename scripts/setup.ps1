@@ -1,0 +1,180 @@
+<#
+.SYNOPSIS
+    Install savage-web locally and store any missing credentials in Windows Credential Manager.
+
+.DESCRIPTION
+    1. Installs savage-web in editable mode (optionally inside a local .venv).
+    2. Initializes savage-web local state and audits tools/credentials.
+    3. Checks registered required keys via `savage-web keys check --json`.
+    4. Securely prompts (masked input) for any missing key and stores it via
+       `savage-web keys set <KEY> --stdin` (never writing plaintext secrets to disk).
+    5. Verifies Cloudflare token connectivity if CF_API_TOKEN is present.
+
+.EXAMPLE
+    .\scripts\setup.ps1
+.EXAMPLE
+    .\scripts\setup.ps1 -UseVenv
+.EXAMPLE
+    .\scripts\setup.ps1 -DryRun
+#>
+
+[CmdletBinding()]
+param(
+    [switch]$UseVenv,
+    [switch]$SkipInstall,
+    [switch]$SkipVerify,
+    [string[]]$Keys,
+    [switch]$DryRun
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$PythonExe = "python"
+
+function Write-Step {
+    param([string]$Message)
+    Write-Host "`n==> $Message" -ForegroundColor Cyan
+}
+
+function Read-SecretValue {
+    param([string]$KeyName, [string]$Hint = "")
+    $prompt = if ($Hint) { "Enter value for $KeyName ($Hint, leave blank to skip)" } else { "Enter value for $KeyName (leave blank to skip)" }
+    $secure = Read-Host -Prompt $prompt -AsSecureString
+    $bstr = [System.IntPtr]::Zero
+    try {
+        $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        return [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+    }
+    finally {
+        if ($bstr -ne [System.IntPtr]::Zero) {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+    }
+}
+
+Push-Location $RepoRoot
+try {
+    # 1. Optional virtual environment setup
+    if ($UseVenv) {
+        $venvDir = Join-Path $RepoRoot ".venv"
+        $venvPython = Join-Path $venvDir "Scripts\python.exe"
+        Write-Step "Preparing virtual environment at $venvDir"
+        if (-not (Test-Path $venvPython)) {
+            if ($DryRun) {
+                Write-Host "[DRY-RUN] Would create virtual environment at $venvDir"
+            }
+            elseif (Get-Command uv -ErrorAction SilentlyContinue) {
+                & uv venv $venvDir
+            }
+            else {
+                & $PythonExe -m venv $venvDir
+            }
+        }
+        if (Test-Path $venvPython) {
+            $PythonExe = $venvPython
+        }
+    }
+
+    # 2. Local editable install
+    if (-not $SkipInstall) {
+        Write-Step "Installing savage-web locally (editable + dev tools)"
+        if ($DryRun) {
+            Write-Host "[DRY-RUN] $PythonExe -m pip install -e `".[dev]`""
+        }
+        elseif ($UseVenv -and (Get-Command uv -ErrorAction SilentlyContinue)) {
+            & uv pip install --python $PythonExe -e ".[dev]"
+        }
+        else {
+            & $PythonExe -m pip install -e ".[dev]"
+        }
+    }
+
+    $env:PYTHONPATH = Join-Path $RepoRoot "src"
+
+    # 3. Initialize state & audit
+    Write-Step "Initializing savage-web"
+    & $PythonExe -m savage_web --root $RepoRoot init
+
+    # 4. Check existing credentials
+    Write-Step "Checking stored credentials"
+    $checkArgs = @("-m", "savage_web", "--root", $RepoRoot, "keys", "check")
+    if ($Keys -and $Keys.Count -gt 0) {
+        $checkArgs += "--keys"
+        $checkArgs += $Keys
+    }
+    $checkArgs += "--json"
+
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $checkJson = & $PythonExe @checkArgs 2>$null
+    $checkExit = $LASTEXITCODE
+    $ErrorActionPreference = $oldEap
+
+    if (-not $checkJson) {
+        throw "Failed to run savage-web keys check (exit code $checkExit)."
+    }
+
+    $report = $checkJson | ConvertFrom-Json
+    $missing = @($report.missing_keys)
+
+    if ($missing.Count -eq 0) {
+        Write-Host "All required credentials are already stored." -ForegroundColor Green
+    }
+    else {
+        Write-Host ("Missing credentials: " + ($missing -join ", ")) -ForegroundColor Yellow
+        $ghAuthed = $false
+        if (Get-Command gh -ErrorAction SilentlyContinue) {
+            $oldErr = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            & gh auth status *> $null
+            $ghAuthed = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = $oldErr
+        }
+
+        foreach ($keyName in $missing) {
+            if ($DryRun) {
+                Write-Host "[DRY-RUN] Would prompt securely for '$keyName' and store via: savage-web keys set $keyName --stdin"
+                continue
+            }
+
+            $hint = ""
+            if ($keyName -eq "GITHUB_TOKEN" -and $ghAuthed) {
+                $hint = "optional if using interactive gh CLI"
+            }
+
+            $secretVal = Read-SecretValue -KeyName $keyName -Hint $hint
+            if ([string]::IsNullOrWhiteSpace($secretVal)) {
+                Write-Host "Skipped '$keyName'." -ForegroundColor DarkYellow
+                continue
+            }
+
+            $secretVal | & $PythonExe -m savage_web --root $RepoRoot keys set $keyName --stdin
+            $secretVal = $null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to store credential '$keyName'."
+            }
+        }
+    }
+
+    # 5. Optional Cloudflare verification
+    if (-not $SkipVerify -and -not $DryRun) {
+        $oldErr = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $cfCheck = & $PythonExe -m savage_web --root $RepoRoot keys check --keys CF_API_TOKEN --json 2>$null | ConvertFrom-Json
+        $ErrorActionPreference = $oldErr
+
+        if ($cfCheck -and $cfCheck.all_present) {
+            Write-Step "Verifying Cloudflare API token"
+            & $PythonExe -m savage_web --root $RepoRoot pipeline cloudflare verify --no-prompt
+        }
+    }
+
+    # 6. Final status
+    Write-Step "Platform status"
+    & $PythonExe -m savage_web --root $RepoRoot status
+}
+finally {
+    Pop-Location
+}

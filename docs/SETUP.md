@@ -24,6 +24,16 @@
 
 ---
 
+## Automated Local Install & Credential Prompt (Windows PowerShell)
+
+```powershell
+.\scripts\setup.ps1
+```
+
+Use `-UseVenv` to install into `.venv`, or `-DryRun` to preview actions without modifying your environment or prompting for secrets.
+
+---
+
 ## Credential Storage Protocol
 
 `savage-web` uses a self-contained credential module (`savage_web.credentials`) with the following lookup and fallback flow:

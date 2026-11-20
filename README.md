@@ -19,7 +19,15 @@
 
 ## Quick Start
 
-### 1. Install (Editable / Local)
+### 1. Install Locally & Store Missing Credentials
+
+Run the PowerShell setup script (installs `savage-web` in editable mode, initializes state, checks stored keys, and securely prompts for any missing credentials):
+
+```powershell
+.\scripts\setup.ps1
+```
+
+Or install manually:
 
 ```powershell
 python -m pip install -e .[dev]
