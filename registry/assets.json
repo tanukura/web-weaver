@@ -19,7 +19,8 @@
       "description": "Web deployment pipeline, credential manager, and company asset registry.",
       "required_credentials": [
         "GITHUB_TOKEN",
-        "CF_API_TOKEN"
+        "CF_API_TOKEN",
+        "GOOGLE_API_KEY"
       ],
       "deployment": null,
       "integration": {
@@ -63,7 +64,8 @@
       "status": "active",
       "description": "Reference static container web deployment using Git -> Google Cloud Run -> Cloudflare Worker edge routing.",
       "required_credentials": [
-        "CF_API_TOKEN"
+        "CF_API_TOKEN",
+        "GOOGLE_API_KEY"
       ],
       "deployment": {
         "provider": "cloudrun-cloudflare",

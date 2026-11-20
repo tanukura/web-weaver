@@ -15,6 +15,7 @@ from .credentials.store import KeyringVault
 from .credentials.workflow import MissingCredentialError, check_keys, ensure_secret
 from .pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
 from .pipeline.orchestrator import DeploymentOrchestrator, PipelineError
+from .providers import PROVIDER_CREDENTIALS, describe_credential_key
 from .registry.models import (
     VALID_ASSET_TYPES,
     VALID_STATUSES,
@@ -37,6 +38,7 @@ def _collect_keys_for_site(registry: RegistryStore, site_id: str | None, extra: 
         asset = registry.get_asset(site_id)
         keys.extend(asset.required_credentials)
     else:
+        keys.extend(spec.key for spec in PROVIDER_CREDENTIALS)
         for asset in registry.list_assets():
             keys.extend(asset.required_credentials)
     keys.extend(extra)
@@ -68,7 +70,11 @@ def _cmd_init(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVaul
         "tools": tools,
         "storage": vault.describe(),
         "credentials": [
-            {"key": s.key, "present": s.present, "source": s.source}
+            {
+                **describe_credential_key(s.key),
+                "present": s.present,
+                "source": s.source,
+            }
             for s in key_report.statuses
         ],
     }
@@ -87,7 +93,12 @@ def _cmd_init(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVaul
     )
     print("  credentials:")
     for st in key_report.statuses:
-        state_str = f"present ({st.source})" if st.present else "MISSING (run: savage-web keys set " + st.key + ")"
+        meta = describe_credential_key(st.key)
+        if st.present:
+            state_str = f"present ({st.source})"
+        else:
+            url_note = f" -> {meta['manage_url']}" if meta.get("manage_url") else ""
+            state_str = f"MISSING (run: savage-web keys set {st.key}{url_note})"
         print(f"    - {st.key}: {state_str}")
     return 0
 
@@ -161,7 +172,11 @@ def _cmd_keys(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVaul
             "all_present": report.all_present,
             "missing_keys": report.missing_keys,
             "statuses": [
-                {"key": s.key, "present": s.present, "source": s.source}
+                {
+                    **describe_credential_key(s.key),
+                    "present": s.present,
+                    "source": s.source,
+                }
                 for s in report.statuses
             ],
         }

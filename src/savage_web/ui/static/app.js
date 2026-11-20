@@ -35,6 +35,20 @@
     }
   }
 
+  function renderProviderLinks(links) {
+    const container = el("providerLinks");
+    container.innerHTML = "";
+    for (const item of links || []) {
+      const a = document.createElement("a");
+      a.className = "provider-link";
+      a.href = item.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = `${item.label} ↗`;
+      container.appendChild(a);
+    }
+  }
+
   function renderCredentials(credentials, storage) {
     el("vaultMeta").textContent = storage
       ? `${storage.native_backend} (${storage.service})`
@@ -46,13 +60,30 @@
       row.className = "cred-row";
 
       const left = document.createElement("div");
+      const titleLine = document.createElement("div");
       const name = document.createElement("strong");
       name.textContent = item.key;
+      titleLine.appendChild(name);
+      if (item.manage_url) {
+        const link = document.createElement("a");
+        link.className = "cred-inline-link";
+        link.href = item.manage_url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = `${item.provider || "Console"} API ↗`;
+        titleLine.appendChild(link);
+      }
       const src = document.createElement("div");
       src.className = "muted";
       src.textContent = item.present ? item.source || "present" : "not stored";
-      left.appendChild(name);
+      left.appendChild(titleLine);
       left.appendChild(src);
+      if (item.scopes_hint) {
+        const hint = document.createElement("div");
+        hint.className = "cred-hint";
+        hint.textContent = item.scopes_hint;
+        left.appendChild(hint);
+      }
 
       const right = document.createElement("div");
       right.className = "cred-row-actions";
@@ -300,6 +331,7 @@
       state.data = data;
       el("orgMeta").textContent = `${data.organization.name} · ${data.organization.domain}`;
       renderTools(data.tools);
+      renderProviderLinks(data.provider_links);
       renderCredentials(data.credentials, data.storage);
       renderAssets(data.assets);
       renderHistory(data.recent_deployments);

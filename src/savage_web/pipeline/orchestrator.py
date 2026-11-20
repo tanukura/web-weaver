@@ -123,10 +123,20 @@ class DeploymentOrchestrator:
             )
         )
 
-        # Determine which credentials are actually required for this run.
-        needed_keys = list(asset.required_credentials)
-        if skip_cloudflare and "CF_API_TOKEN" in needed_keys:
-            needed_keys.remove("CF_API_TOKEN")
+        # CF_API_TOKEN is required when Cloudflare deploy is active; other keys
+        # (such as GOOGLE_API_KEY or GITHUB_TOKEN) are injected ephemerally when
+        # present so gcloud/gh CLI OAuth flows still work when absent.
+        needed_keys: list[str] = []
+        optional_keys: list[str] = []
+        for key in asset.required_credentials:
+            if key == "CF_API_TOKEN":
+                if not skip_cloudflare:
+                    needed_keys.append(key)
+            elif key == "GOOGLE_API_KEY":
+                if not skip_cloudrun:
+                    optional_keys.append(key)
+            else:
+                optional_keys.append(key)
 
         if dry_run:
             # In dry-run, never prompt or fail hard if credentials are absent; report plan cleanly.
@@ -189,6 +199,10 @@ class DeploymentOrchestrator:
             store=self.vault,
             prompt_if_missing=prompt_missing_keys,
         ) as injected:
+            for opt_key in optional_keys:
+                val = self.vault.get(opt_key)
+                if val:
+                    injected[opt_key] = val
             proc_env = {**os.environ, **injected}
 
             git_state = sync_git_repo(

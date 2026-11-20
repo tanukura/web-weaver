@@ -15,10 +15,11 @@
 
 ## Required Credentials
 
-| Key | Purpose | Required Permissions |
+| Key | Purpose | Where to Create / Manage |
 | :--- | :--- | :--- |
-| `CF_API_TOKEN` | Cloudflare Worker, Routes & DNS alignment | `Zone > DNS > Edit`, `Zone > Workers Routes > Edit`, `Account > Workers Scripts > Edit`, optional `Zone > Zone Settings > Edit` |
-| `GITHUB_TOKEN` | Private repository automation / API checks | `repo` scope (when running headless/CI syncs) |
+| `CF_API_TOKEN` | Cloudflare Worker, Routes & DNS alignment (`Zone > DNS > Edit`, `Zone > Workers Routes > Edit`, `Account > Workers Scripts > Edit`, optional `Zone > Zone Settings > Edit`) | [Cloudflare Account API Tokens](https://dash.cloudflare.com/?to=/:account/api-tokens) / [User Tokens](https://dash.cloudflare.com/profile/api-tokens) |
+| `GOOGLE_API_KEY` | Google Cloud Console API key (Cloud Run deploys also use `gcloud auth`) | [Google Cloud Credentials](https://console.cloud.google.com/apis/credentials) |
+| `GITHUB_TOKEN` | Private repository automation / API checks (`repo` scope; optional with `gh` CLI) | [GitHub Personal Access Tokens](https://github.com/settings/tokens) |
 
 > **Never commit `.env` files or paste raw tokens into tracked files or logs.**
 

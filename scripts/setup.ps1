@@ -185,19 +185,45 @@ try {
             $ErrorActionPreference = $oldErr
         }
 
+        $gcloudAuthed = $false
+        if (Get-Command gcloud -ErrorAction SilentlyContinue) {
+            $oldErr = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $gcAcct = & gcloud auth list --filter="status:ACTIVE" --format="value(account)" 2>$null
+            $gcloudAuthed = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($gcAcct | Out-String)))
+            $ErrorActionPreference = $oldErr
+        }
+
+        $statusByKey = @{}
+        foreach ($st in $report.statuses) {
+            $statusByKey[$st.key] = $st
+        }
+
         foreach ($keyName in $keysToPrompt) {
+            $meta = $statusByKey[$keyName]
+            $manageUrl = if ($meta -and $meta.manage_url) { $meta.manage_url } else { "" }
+
             if ($DryRun) {
-                Write-Host "[DRY-RUN] Would prompt securely for '$keyName' and store via: savage-web keys set $keyName --stdin"
+                $urlNote = if ($manageUrl) { " (console: $manageUrl)" } else { "" }
+                Write-Host "[DRY-RUN] Would prompt securely for '$keyName'$urlNote and store via: savage-web keys set $keyName --stdin"
                 continue
             }
             if ($NoPrompt) {
-                Write-Host "Skipping prompt for '$keyName' (-NoPrompt). Run: savage-web keys set $keyName" -ForegroundColor DarkYellow
+                $urlNote = if ($manageUrl) { " ($manageUrl)" } else { "" }
+                Write-Host "Skipping prompt for '$keyName' (-NoPrompt). Run: savage-web keys set $keyName$urlNote" -ForegroundColor DarkYellow
                 continue
+            }
+
+            if ($manageUrl) {
+                Write-Host "  Manage $keyName at: $manageUrl" -ForegroundColor DarkCyan
             }
 
             $hint = ""
             if ($keyName -eq "GITHUB_TOKEN" -and $ghAuthed) {
                 $hint = "optional if using interactive gh CLI"
+            }
+            elseif ($keyName -eq "GOOGLE_API_KEY" -and $gcloudAuthed) {
+                $hint = "optional if using active gcloud CLI auth"
             }
 
             $secretVal = Read-SecretValue -KeyName $keyName -Hint $hint

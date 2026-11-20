@@ -176,6 +176,33 @@ body {
 .btn-ghost { background: transparent; }
 
 .cred-list { display: grid; gap: 0.45rem; margin-bottom: 0.85rem; }
+.provider-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+}
+.provider-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.28rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--accent-hover);
+  font-size: 0.76rem;
+  text-decoration: none;
+}
+.provider-link:hover { border-color: var(--accent); text-decoration: underline; }
+.cred-hint { color: var(--muted); font-size: 0.74rem; margin-top: 0.15rem; }
+.cred-inline-link {
+  color: var(--accent-hover);
+  font-size: 0.76rem;
+  text-decoration: none;
+  margin-left: 0.4rem;
+}
+.cred-inline-link:hover { text-decoration: underline; }
 .cred-row {
   display: flex;
   justify-content: space-between;

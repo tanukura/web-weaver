@@ -19,6 +19,7 @@ from ..credentials.store import KeyringVault
 from ..credentials.workflow import MissingCredentialError, check_keys, ensure_secret
 from ..pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
 from ..pipeline.orchestrator import DeploymentOrchestrator, PipelineError
+from ..providers import PROVIDER_CREDENTIALS, PROVIDER_QUICK_LINKS, describe_credential_key
 from ..registry.models import (
     AssetRecord,
     CloudflareConfig,
@@ -50,7 +51,7 @@ class SavageWebApp:
         )
 
     def _collect_credential_keys(self) -> list[str]:
-        keys: list[str] = ["CF_API_TOKEN", "GITHUB_TOKEN"]
+        keys: list[str] = [spec.key for spec in PROVIDER_CREDENTIALS]
         for asset in self.registry.list_assets():
             for key in asset.required_credentials:
                 if key not in keys:
@@ -69,8 +70,13 @@ class SavageWebApp:
                 "docker": bool(shutil.which("docker")),
             },
             "storage": self.vault.describe(),
+            "provider_links": list(PROVIDER_QUICK_LINKS),
             "credentials": [
-                {"key": s.key, "present": s.present, "source": s.source}
+                {
+                    **describe_credential_key(s.key),
+                    "present": s.present,
+                    "source": s.source,
+                }
                 for s in key_report.statuses
             ],
             "assets": [a.to_dict() for a in reg.assets],
