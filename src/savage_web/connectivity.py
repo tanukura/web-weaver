@@ -198,16 +198,18 @@ def check_google_cloud_connectivity(vault: KeyringVault) -> dict[str, Any]:
     }
 
 
-def check_sites_connectivity(registry: RegistryStore) -> list[dict[str, Any]]:
+def check_sites_connectivity(registry: RegistryStore, *, timeout: float = 8.0) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for asset in registry.list_assets(deployable_only=True):
         if not asset.deployment:
             continue
         domain = asset.deployment.cloudflare.domain
         origin_host = asset.deployment.cloud_run.origin_host
-        domain_ok, domain_code, domain_msg = _http_probe(f"https://{domain}/")
+        domain_ok, domain_code, domain_msg = _http_probe(f"https://{domain}/", timeout=timeout)
         origin_ok, origin_code, origin_msg = (
-            _http_probe(f"https://{origin_host}/healthz") if origin_host else (False, None, "no origin_host")
+            _http_probe(f"https://{origin_host}/healthz", timeout=timeout)
+            if origin_host
+            else (False, None, "no origin_host")
         )
         results.append(
             {
@@ -223,12 +225,17 @@ def check_sites_connectivity(registry: RegistryStore) -> list[dict[str, Any]]:
     return results
 
 
-def run_connectivity_checks(registry: RegistryStore, vault: KeyringVault) -> dict[str, Any]:
+def run_connectivity_checks(
+    registry: RegistryStore,
+    vault: KeyringVault,
+    *,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
     """Run live connectivity checks across Cloudflare, GitHub, Google Cloud, and deployed websites."""
     cf = check_cloudflare_connectivity(registry, vault)
     gh = check_github_connectivity(vault)
     gcp = check_google_cloud_connectivity(vault)
-    sites = check_sites_connectivity(registry)
+    sites = check_sites_connectivity(registry, timeout=timeout)
 
     runtime = "docker" if os.path.exists("/.dockerenv") else "host"
     return {

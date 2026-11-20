@@ -75,7 +75,41 @@ def test_ui_serves_pages_and_never_leaks_secrets(tmp_path: Path, monkeypatch) ->
         assert "console.cloud.google.com/apis/credentials" in creds_by_key["GOOGLE_API_KEY"]["manage_url"]
         assert "github.com/settings/tokens" in creds_by_key["GITHUB_TOKEN"]["manage_url"]
         assert any("console.cloud.google.com/apis/credentials" in link["url"] for link in status["provider_links"])
-        assert "gcloud" in status["tools_detail"]
+        assert {o["id"] for o in status["owners"]} >= {"tanukura", "fabl-forge"}
+
+        code, settings_res = _http_json(
+            f"{base}/api/settings",
+            method="POST",
+            body={"theme": "light", "refresh_interval_sec": 30},
+        )
+        assert code == 200
+        assert settings_res["theme"] == "light"
+        assert settings_res["refresh_interval_sec"] == 30
+
+        code, owner_res = _http_json(
+            f"{base}/api/owners",
+            method="POST",
+            body={"name": "Client Alpha", "domain": "alpha.example.com"},
+        )
+        assert code == 201
+        assert owner_res["id"] == "client-alpha"
+
+        code, scoped_res = _http_json(
+            f"{base}/api/keys",
+            method="POST",
+            body={
+                "key": "CF_API_TOKEN",
+                "value": "scoped-secret-value",
+                "scope_type": "asset",
+                "owner_id": "fabl-forge",
+                "asset_id": "fabl-forge-web",
+                "ai_access": "read_only",
+                "rotation_interval_days": 90,
+            },
+        )
+        assert code == 200
+        assert scoped_res["key"] == "fabl-forge__fabl-forge-web__CF_API_TOKEN"
+        assert scoped_res["policy"]["ai_access"] == "read_only"
 
         code, pol_res = _http_json(
             f"{base}/api/keys/policy",
@@ -90,10 +124,6 @@ def test_ui_serves_pages_and_never_leaks_secrets(tmp_path: Path, monkeypatch) ->
         assert pol_res["policy"]["rotation_interval_days"] == 60
         assert pol_res["policy"]["auto_rotate"] is True
         assert pol_res["policy"]["days_remaining"] == 60
-
-        code, tool_info = _http_json(f"{base}/api/tools/gcloud")
-        assert code == 200
-        assert tool_info["fix_key"] == "GOOGLE_API_KEY"
 
         code, dry = _http_json(
             f"{base}/api/assets/fabl-forge-web/deploy",

@@ -28,6 +28,11 @@ def test_seed_registry_loads_required_assets() -> None:
     assert "savage-web" in ids
     assert "raccoon" in ids
     assert "fabl-forge-web" in ids
+    owner_ids = {o.id: o for o in reg.owners}
+    assert "tanukura" in owner_ids
+    assert "fabl-forge" in owner_ids
+    assert ids["fabl-forge-web"].owner == "FABL FORGE"
+    assert ids["savage-web"].owner == "Tanukura"
 
     assert ids["raccoon"].repo_url == "https://github.com/savagenights/raccoon.git"
     assert ids["raccoon"].deployment is None

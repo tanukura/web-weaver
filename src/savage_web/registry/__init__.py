@@ -9,6 +9,8 @@ from .models import (
     CloudRunConfig,
     DeploymentConfig,
     Organization,
+    OwnerRecord,
+    slugify_owner,
 )
 from .store import RegistryError, RegistryStore
 
@@ -19,8 +21,10 @@ __all__ = [
     "CloudRunConfig",
     "DeploymentConfig",
     "Organization",
+    "OwnerRecord",
     "RegistryError",
     "RegistryStore",
     "VALID_ASSET_TYPES",
     "VALID_STATUSES",
+    "slugify_owner",
 ]

@@ -7,7 +7,7 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
-from .models import AssetRecord, AssetRegistry, Organization, RegistryValidationError
+from .models import AssetRecord, AssetRegistry, Organization, OwnerRecord, RegistryValidationError, slugify_owner
 
 
 class RegistryError(RuntimeError):
@@ -81,10 +81,36 @@ class RegistryStore:
             assets[existing_idx] = asset
         else:
             assets.append(asset)
+        owners = list(reg.owners)
+        owner_id = slugify_owner(asset.owner)
+        if not any(o.id == owner_id for o in owners):
+            owners.append(OwnerRecord(id=owner_id, name=asset.owner, domain=None))
+
         updated = AssetRegistry(
             schema_version=reg.schema_version,
             organization=reg.organization,
             assets=tuple(assets),
+            owners=tuple(owners),
+        )
+        self.save(updated)
+        return updated
+
+    def register_owner(self, owner: OwnerRecord, *, overwrite: bool = False) -> AssetRegistry:
+        """Add or update a client/owner tenant in the registry."""
+        reg = self.load()
+        owners = list(reg.owners)
+        existing_idx = next((i for i, o in enumerate(owners) if o.id == owner.id), None)
+        if existing_idx is not None and not overwrite:
+            raise RegistryError(f"Owner '{owner.id}' already exists")
+        if existing_idx is not None:
+            owners[existing_idx] = owner
+        else:
+            owners.append(owner)
+        updated = AssetRegistry(
+            schema_version=reg.schema_version,
+            organization=reg.organization,
+            assets=reg.assets,
+            owners=tuple(owners),
         )
         self.save(updated)
         return updated

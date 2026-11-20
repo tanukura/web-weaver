@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
-import shutil
 import threading
 import webbrowser
 from functools import partial
@@ -17,7 +16,7 @@ from urllib.parse import unquote, urlparse
 
 from ..config import PlatformPaths
 from ..connectivity import describe_tool_remediation, run_connectivity_checks
-from ..credentials.metadata import CredentialPolicyStore
+from ..credentials.metadata import CredentialPolicyStore, make_scoped_key_name
 from ..credentials.store import KeyringVault
 from ..credentials.workflow import MissingCredentialError, check_keys, ensure_secret
 from ..pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
@@ -28,12 +27,21 @@ from ..registry.models import (
     CloudflareConfig,
     CloudRunConfig,
     DeploymentConfig,
+    OwnerRecord,
     RegistryValidationError,
+    slugify_owner,
 )
 from ..registry.store import RegistryError, RegistryStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_BODY_BYTES = 1_048_576
+DEFAULT_UI_SETTINGS: dict[str, Any] = {
+    "theme": "dark",
+    "refresh_interval_sec": 0,
+    "probe_timeout_sec": 8,
+    "default_region": "us-central1",
+    "default_expiry_days": 90,
+}
 
 
 class SavageWebApp:
@@ -55,40 +63,101 @@ class SavageWebApp:
             self.paths, registry=self.registry, vault=self.vault
         )
 
-    def _collect_credential_keys(self) -> list[str]:
+    def _settings_file(self) -> Path:
+        return self.paths.state_dir / "ui_settings.json"
+
+    def get_ui_settings(self) -> dict[str, Any]:
+        settings = dict(DEFAULT_UI_SETTINGS)
+        sf = self._settings_file()
+        if sf.is_file():
+            try:
+                loaded = json.loads(sf.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    settings.update(loaded)
+            except Exception:
+                pass
+        return settings
+
+    def update_ui_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        current = self.get_ui_settings()
+        if "theme" in payload and payload["theme"] in ("dark", "light"):
+            current["theme"] = payload["theme"]
+        if "refresh_interval_sec" in payload:
+            val = int(payload["refresh_interval_sec"])
+            if val < 0:
+                raise ValueError("refresh_interval_sec must be >= 0")
+            current["refresh_interval_sec"] = val
+        if "probe_timeout_sec" in payload:
+            t = int(payload["probe_timeout_sec"])
+            if not (1 <= t <= 60):
+                raise ValueError("probe_timeout_sec must be between 1 and 60")
+            current["probe_timeout_sec"] = t
+        if "default_region" in payload and str(payload["default_region"]).strip():
+            current["default_region"] = str(payload["default_region"]).strip()
+        if "default_expiry_days" in payload:
+            d = payload["default_expiry_days"]
+            current["default_expiry_days"] = int(d) if d not in (None, "", 0, "0") else None
+
+        sf = self._settings_file()
+        sf.parent.mkdir(parents=True, exist_ok=True)
+        tmp = sf.with_suffix(".tmp")
+        tmp.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, sf)
+        return current
+
+    def _base_key_for_lookup(self, key: str) -> str:
+        if "__" in key:
+            return key.rsplit("__", 1)[-1]
+        return key
+
+    def _collect_credential_keys(self, policy_map: dict[str, Any]) -> list[str]:
         keys: list[str] = [spec.key for spec in PROVIDER_CREDENTIALS]
         for asset in self.registry.list_assets():
             for key in asset.required_credentials:
                 if key not in keys:
                     keys.append(key)
+        for pkey in sorted(policy_map.keys()):
+            if pkey not in keys:
+                keys.append(pkey)
         return keys
 
     def get_status(self) -> dict[str, Any]:
         reg = self.registry.load()
-        key_report = check_keys(self._collect_credential_keys(), store=self.vault)
         policy_map = self.policies.load_all()
-        tool_names = ("git", "gcloud", "gh", "docker")
-        tools = {name: bool(shutil.which(name)) for name in tool_names}
-        tools_detail = {name: describe_tool_remediation(name) for name in tool_names}
+        key_report = check_keys(self._collect_credential_keys(policy_map), store=self.vault)
         return {
             "runtime": "docker" if os.path.exists("/.dockerenv") else "host",
             "organization": reg.organization.to_dict(),
-            "tools": tools,
-            "tools_detail": tools_detail,
+            "owners": [o.to_dict() for o in reg.owners],
+            "ui_settings": self.get_ui_settings(),
             "storage": self.vault.describe(),
             "provider_links": list(PROVIDER_QUICK_LINKS),
             "credentials": [
                 {
-                    **describe_credential_key(s.key),
+                    **describe_credential_key(self._base_key_for_lookup(s.key)),
+                    "key": s.key,
+                    "base_key": self._base_key_for_lookup(s.key),
                     "present": s.present,
                     "source": s.source,
                     **policy_map.get(s.key, self.policies.get(s.key)).evaluate(),
                 }
                 for s in key_report.statuses
             ],
-            "assets": [a.to_dict() for a in reg.assets],
+            "assets": [
+                {**a.to_dict(), "owner_id": slugify_owner(a.owner)}
+                for a in reg.assets
+            ],
             "recent_deployments": self.orchestrator.read_recent_deployments(limit=15),
         }
+
+    def register_owner(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        owner_id = str(payload.get("id") or "").strip() or slugify_owner(name)
+        domain = str(payload.get("domain") or "").strip() or None
+        overwrite = bool(payload.get("overwrite", False))
+        record = OwnerRecord(id=owner_id, name=name, domain=domain)
+        self.registry.register_owner(record, overwrite=overwrite)
+        return record.to_dict()
 
     def list_assets(self) -> list[dict[str, Any]]:
         return [a.to_dict() for a in self.registry.list_assets()]
@@ -185,20 +254,60 @@ class SavageWebApp:
         expires_at = str(payload.get("expires_at") or "").strip() or None
         clear_expiry = bool(payload.get("clear_expiry", False))
         auto_rotate = (
-            bool(payload["auto_rotate"]) if "auto_rotate" in payload and payload["auto_rotate"] is not None else None
+            bool(payload["auto_rotate"])
+            if "auto_rotate" in payload and payload["auto_rotate"] is not None
+            else None
         )
+        raw_actions = payload.get("allowed_actions")
+        if isinstance(raw_actions, str):
+            allowed_actions = [a.strip() for a in raw_actions.split(",") if a.strip()]
+        elif isinstance(raw_actions, list):
+            allowed_actions = [str(a).strip() for a in raw_actions if str(a).strip()]
+        else:
+            allowed_actions = None
+
         return {
             "rotation_interval_days": interval,
             "expires_at": expires_at,
             "clear_expiry": clear_expiry,
             "auto_rotate": auto_rotate,
+            "scope_type": str(payload.get("scope_type") or "").strip() or None,
+            "owner_id": str(payload.get("owner_id") or "").strip() or None,
+            "asset_id": str(payload.get("asset_id") or "").strip() or None,
+            "clear_scope": bool(payload.get("clear_scope", False)),
+            "ai_access": str(payload.get("ai_access") or "").strip() or None,
+            "allowed_actions": allowed_actions,
+            "require_human_approval": (
+                bool(payload["require_human_approval"])
+                if "require_human_approval" in payload
+                and payload["require_human_approval"] is not None
+                else None
+            ),
+            "cross_tenant_allowed": (
+                bool(payload["cross_tenant_allowed"])
+                if "cross_tenant_allowed" in payload
+                and payload["cross_tenant_allowed"] is not None
+                else None
+            ),
         }
 
     def set_key(self, key: str, value: str, *, policy_payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        res = self.vault.set(key, value)
+        payload = policy_payload or {}
+        scope_type = str(payload.get("scope_type") or "").strip()
+        owner_id = str(payload.get("owner_id") or "").strip() or None
+        asset_id = str(payload.get("asset_id") or "").strip() or None
+        target_key = key
+        if scope_type in ("owner", "asset") and "__" not in key:
+            target_key = make_scoped_key_name(
+                key,
+                owner_id=owner_id,
+                asset_id=asset_id if scope_type == "asset" else None,
+            )
+
+        res = self.vault.set(target_key, value)
         if not res.ok:
             raise ValueError(res.error or "Failed to store credential")
-        kwargs = self._parse_policy_kwargs(policy_payload or {})
+        kwargs = self._parse_policy_kwargs(payload)
         policy = self.policies.upsert(res.key, mark_rotated=True, **kwargs)
         return {
             "ok": True,
@@ -229,7 +338,12 @@ class SavageWebApp:
         return res
 
     def check_connectivity(self) -> dict[str, Any]:
-        return run_connectivity_checks(self.registry, self.vault)
+        settings = self.get_ui_settings()
+        return run_connectivity_checks(
+            self.registry,
+            self.vault,
+            timeout=float(settings.get("probe_timeout_sec", 8)),
+        )
 
     def cloudflare_status(self, asset_id: str) -> dict[str, Any]:
         asset = self.registry.get_asset(asset_id)
@@ -379,6 +493,9 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
             if path == "/api/assets":
                 self._send_json(HTTPStatus.OK, {"assets": self.app.list_assets()})
                 return
+            if path == "/api/settings":
+                self._send_json(HTTPStatus.OK, self.app.get_ui_settings())
+                return
             if path == "/api/connectivity":
                 self._send_json(HTTPStatus.OK, self.app.check_connectivity())
                 return
@@ -409,6 +526,13 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
             if path == "/api/assets":
                 created = self.app.register_asset(body)
                 self._send_json(HTTPStatus.CREATED, created)
+                return
+            if path == "/api/owners":
+                created_owner = self.app.register_owner(body)
+                self._send_json(HTTPStatus.CREATED, created_owner)
+                return
+            if path == "/api/settings":
+                self._send_json(HTTPStatus.OK, self.app.update_ui_settings(body))
                 return
             if path == "/api/keys":
                 key = str(body.get("key") or "").strip()

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>savage-web · Tanukura Control Plane</title>
+  <title>savage-web · Multi-Tenant Web Control Plane</title>
   <link rel="stylesheet" href="/static/app.css" />
 </head>
 <body>
@@ -11,59 +11,113 @@
     <div class="brand">
       <div class="logo-mark">SW</div>
       <div>
-        <h1>savage-web</h1>
-        <p id="orgMeta" class="muted">Tanukura · Loading…</p>
+        <div class="brand-line">
+          <h1>savage-web</h1>
+          <span id="scopeBreadcrumb" class="breadcrumb">All Clients</span>
+        </div>
+        <p id="orgMeta" class="muted">Multi-Tenant Web &amp; Asset Control Plane</p>
       </div>
     </div>
     <div class="topbar-actions">
-      <div id="toolChips" class="chips"></div>
-      <button id="btnTestConnectivity" class="btn btn-secondary">Check Connectivity</button>
-      <button id="btnVerifyCf" class="btn btn-ghost">Verify Cloudflare</button>
-      <button id="btnOpenRegister" class="btn btn-primary">+ Register Website / Asset</button>
-      <button id="btnRefresh" class="btn btn-ghost" title="Refresh">Refresh</button>
+      <button id="btnOpenRegister" class="btn btn-primary">+ Register Asset</button>
+      <button id="btnRefresh" class="btn btn-ghost" title="Refresh state &amp; probes">Refresh</button>
+      <button id="btnOpenSettings" class="btn btn-icon" title="Platform Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
     </div>
   </header>
 
-  <section class="connectivity-bar" aria-label="Provider Connectivity">
+  <section class="connectivity-bar" aria-label="Site Health &amp; Connectivity">
     <div class="connectivity-left">
-      <span class="connectivity-label">Connectivity:</span>
-      <div id="connectivityPills" class="chips">
-        <span class="chip">Click "Check Connectivity" to probe Cloudflare, Google Cloud, GitHub &amp; Sites</span>
+      <div class="segmented" role="group" aria-label="Site status filter">
+        <button class="seg-btn active" data-site-filter="all" id="siteFilterAll">All</button>
+        <button class="seg-btn" data-site-filter="up" id="siteFilterUp">Up</button>
+        <button class="seg-btn" data-site-filter="down" id="siteFilterDown">Down</button>
       </div>
+      <div id="providerStatusStrip" class="chips"></div>
     </div>
-    <div id="runtimeBadge" class="muted"></div>
+    <div class="connectivity-right">
+      <span id="autoRefreshIndicator" class="muted">Auto-refresh: Off</span>
+      <button id="btnProbeNow" class="btn btn-ghost btn-sm">Re-check</button>
+    </div>
   </section>
 
-  <main class="layout">
-    <section class="panel assets-panel">
-      <div class="panel-head">
-        <div>
-          <h2>Websites &amp; Company Assets</h2>
-          <p class="muted">All fields are shown on every card (including null fields). Click Edit Fields to populate or update any site.</p>
-        </div>
-        <div class="filters">
-          <button class="chip-btn active" data-filter="all">All</button>
-          <button class="chip-btn" data-filter="web-site">Websites</button>
-          <button class="chip-btn" data-filter="tracked">Tracked Repos</button>
-        </div>
+  <div class="shell">
+    <!-- Left Pane: Client / Ownership Tree -->
+    <aside class="tree-pane">
+      <div class="tree-header">
+        <span>Clients &amp; Owners</span>
+        <button id="btnAddOwner" class="btn btn-ghost btn-sm">+ Client</button>
       </div>
-      <div id="assetGrid" class="asset-grid"></div>
-    </section>
+      <div id="ownerTree" class="owner-tree"></div>
+    </aside>
 
-    <aside class="sidebar">
+    <!-- Center Workspace: Asset Cards -->
+    <main class="center-pane">
+      <section class="panel assets-panel">
+        <div class="panel-head">
+          <div>
+            <h2 id="canvasTitle">All Assets</h2>
+            <p class="muted">Complete schema view (all fields rendered including null). Organized by client ownership.</p>
+          </div>
+          <div class="filters">
+            <button class="chip-btn active" data-type-filter="all">All</button>
+            <button class="chip-btn" data-type-filter="web-site">Websites</button>
+            <button class="chip-btn" data-type-filter="tracked">Tracked Repos</button>
+          </div>
+        </div>
+        <div id="assetGrid" class="asset-grid"></div>
+      </section>
+
+      <section class="panel console-panel">
+        <div class="panel-head">
+          <div>
+            <h2 id="consoleTitle">Operation Output</h2>
+            <p class="muted">Live site probes, deployment plans, dry-runs, and governance logs</p>
+          </div>
+          <button id="btnClearConsole" class="btn btn-ghost btn-sm">Clear</button>
+        </div>
+        <pre id="consoleOutput" class="console-output">Ready.</pre>
+      </section>
+    </main>
+
+    <!-- Right Pane: Scoped Credential Vault & AI Governance -->
+    <aside class="right-pane">
       <section class="panel">
         <div class="panel-head">
           <div>
-            <h2>Credential Vault &amp; Expiration</h2>
-            <p id="vaultMeta" class="muted">Checking OS Credential Manager…</p>
+            <h2>Credential Vault &amp; AI Governance</h2>
+            <p id="vaultMeta" class="muted">Loading vault…</p>
           </div>
         </div>
         <div id="providerLinks" class="provider-links"></div>
+        <div id="credScopeBanner" class="scope-banner">Scope: All Tenants</div>
         <div id="credList" class="cred-list"></div>
+
         <form id="keyForm" class="key-form">
-          <input id="keyName" type="text" placeholder="Key name (e.g. CF_API_TOKEN)" required autocomplete="off" />
-          <input id="keyValue" type="password" placeholder="Secret value (never shown)" required autocomplete="new-password" />
-          <div class="inline-row">
+          <div class="form-grid-tight">
+            <select id="keyBaseSelect" aria-label="Credential type">
+              <option value="CF_API_TOKEN">CF_API_TOKEN (Cloudflare)</option>
+              <option value="GOOGLE_API_KEY">GOOGLE_API_KEY (Google Cloud)</option>
+              <option value="GITHUB_TOKEN">GITHUB_TOKEN (GitHub)</option>
+              <option value="CUSTOM">Custom Key Name…</option>
+            </select>
+            <select id="keyScopeType" aria-label="Isolation scope">
+              <option value="asset">Asset-Scoped (Strict)</option>
+              <option value="owner">Client-Scoped</option>
+              <option value="global">Global (Shared)</option>
+            </select>
+          </div>
+          <input id="keyName" type="text" placeholder="Custom key name" hidden autocomplete="off" />
+          <div class="form-grid-tight" id="keyTargetRow">
+            <select id="keyOwnerSelect" aria-label="Owner tenant"></select>
+            <select id="keyAssetSelect" aria-label="Bound asset"></select>
+          </div>
+          <input id="keyValue" type="password" placeholder="Secret value (never shown or logged)" required autocomplete="new-password" />
+          <div class="form-grid-tight">
             <select id="keyExpiryPreset" aria-label="Expiration interval">
               <option value="">No expiration</option>
               <option value="30">Expires in 30 days</option>
@@ -72,9 +126,19 @@
               <option value="180">Expires in 180 days</option>
               <option value="365">Expires in 1 year</option>
             </select>
-            <label class="checkbox-inline"><input id="keyAutoRotate" type="checkbox" /> Auto-rotate</label>
+            <select id="keyAiAccess" aria-label="AI governance access">
+              <option value="read_only">AI: Read-Only</option>
+              <option value="plan_and_dry_run" selected>AI: Plan &amp; Dry-Run</option>
+              <option value="deploy_with_approval">AI: Deploy w/ Approval</option>
+              <option value="deny">AI: Deny Access</option>
+              <option value="autonomous">AI: Autonomous</option>
+            </select>
           </div>
-          <button type="submit" class="btn btn-primary">Save to Vault</button>
+          <div class="inline-row">
+            <label class="checkbox-inline"><input id="keyAutoRotate" type="checkbox" /> Auto-rotate</label>
+            <label class="checkbox-inline"><input id="keyHumanApproval" type="checkbox" checked /> Require approval</label>
+          </div>
+          <button type="submit" class="btn btn-primary">Save Scoped Key</button>
         </form>
       </section>
 
@@ -88,24 +152,90 @@
         <div id="historyList" class="history-list"></div>
       </section>
     </aside>
-  </main>
+  </div>
 
-  <section class="panel console-panel">
-    <div class="panel-head">
-      <div>
-        <h2 id="consoleTitle">Operation Output</h2>
-        <p class="muted">Connectivity checks, plan previews, dry-run outputs, and live responses</p>
+  <!-- Settings Modal -->
+  <dialog id="settingsDialog" class="modal">
+    <form id="settingsForm" method="dialog" class="modal-card">
+      <div class="modal-head">
+        <h3>Platform Settings</h3>
+        <button type="button" id="btnCloseSettings" class="btn btn-ghost">✕</button>
       </div>
-      <button id="btnClearConsole" class="btn btn-ghost">Clear</button>
-    </div>
-    <pre id="consoleOutput" class="console-output">Ready. Click any MISSING badge/chip to fix it, or click Check Connectivity.</pre>
-  </section>
+      <div class="form-grid">
+        <label>Appearance Theme
+          <select id="setTheme" name="theme">
+            <option value="dark">Dark (Developer Slate)</option>
+            <option value="light">Light (Crisp Zinc)</option>
+          </select>
+        </label>
+        <label>Auto-Refresh Interval
+          <select id="setRefresh" name="refresh_interval_sec">
+            <option value="0">Off (Manual)</option>
+            <option value="15">Every 15 seconds</option>
+            <option value="30">Every 30 seconds</option>
+            <option value="60">Every 60 seconds</option>
+            <option value="300">Every 5 minutes</option>
+          </select>
+        </label>
+        <label>Health Probe Timeout (seconds)
+          <input id="setTimeout" name="probe_timeout_sec" type="number" min="1" max="60" value="8" />
+        </label>
+        <label>Default Cloud Run Region
+          <input id="setRegion" name="default_region" value="us-central1" />
+        </label>
+        <label>Default Key Expiration (days)
+          <input id="setExpiryDays" name="default_expiry_days" type="number" min="0" max="3650" value="90" />
+        </label>
+        <label>Runtime Environment
+          <input id="setRuntimeInfo" readonly />
+        </label>
+      </div>
+      <div class="fieldset">
+        <div class="muted" id="settingsStorageInfo"></div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted">Saved for this savage-web instance</span>
+        <div class="modal-buttons">
+          <button type="button" id="btnCancelSettings" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add Client / Owner Modal -->
+  <dialog id="ownerDialog" class="modal">
+    <form id="ownerForm" method="dialog" class="modal-card">
+      <div class="modal-head">
+        <h3>Add Client / Business Owner</h3>
+        <button type="button" id="btnCloseOwner" class="btn btn-ghost">✕</button>
+      </div>
+      <div class="form-grid">
+        <label>Business / Client Name
+          <input name="name" required placeholder="Acme Studio" />
+        </label>
+        <label>Slug ID (optional)
+          <input name="id" pattern="[a-z0-9-]*" placeholder="acme-studio" />
+        </label>
+        <label class="full">Primary Domain (optional)
+          <input name="domain" placeholder="acmestudio.com" />
+        </label>
+      </div>
+      <div class="modal-foot">
+        <span class="muted">Creates an isolated client group in the left tree &amp; key vault</span>
+        <div class="modal-buttons">
+          <button type="button" id="btnCancelOwner" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Add Client</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Register / Edit Asset Modal -->
   <dialog id="registerDialog" class="modal">
     <form id="registerForm" method="dialog" class="modal-card">
       <div class="modal-head">
-        <h3 id="registerModalTitle">Register Website or Company Asset</h3>
+        <h3 id="registerModalTitle">Register Website or Asset</h3>
         <button type="button" id="btnCloseRegister" class="btn btn-ghost">✕</button>
       </div>
       <div class="form-grid">
@@ -132,11 +262,12 @@
             <option value="archived">archived</option>
           </select>
         </label>
+        <label>Client / Owner
+          <input name="owner" id="regOwnerInput" list="ownerDatalist" value="Tanukura" required />
+          <datalist id="ownerDatalist"></datalist>
+        </label>
         <label>Role
           <input name="role" value="company-site" required />
-        </label>
-        <label>Owner
-          <input name="owner" value="Tanukura" required />
         </label>
         <label class="full">Git Repository URL
           <input name="repo_url" required placeholder="https://github.com/savagenights/tanukura-web.git" />
@@ -206,11 +337,11 @@
     </form>
   </dialog>
 
-  <!-- Formal Credential Fix / Expiration / Auto-Rotate Modal -->
+  <!-- Formal Credential Fix / Expiration / Auto-Rotate / AI Governance Modal -->
   <dialog id="credDialog" class="modal">
     <form id="credForm" method="dialog" class="modal-card">
       <div class="modal-head">
-        <h3 id="credModalTitle">Configure Credential</h3>
+        <h3 id="credModalTitle">Configure Credential &amp; AI Governance</h3>
         <button type="button" id="btnCloseCred" class="btn btn-ghost">✕</button>
       </div>
       <p id="credModalHint" class="muted"></p>
@@ -219,8 +350,21 @@
         <label class="full">Credential Key Name
           <input id="credModalKey" name="key" readonly />
         </label>
-        <label class="full">Secret Value <span id="credSecretReqLabel" class="muted">(leave blank to update expiry/auto-rotate only)</span>
+        <label class="full">Secret Value <span id="credSecretReqLabel" class="muted"></span>
           <input id="credModalValue" name="value" type="password" placeholder="Paste new API key / token" autocomplete="new-password" />
+        </label>
+        <label>Isolation Scope
+          <select id="credModalScope" name="scope_type">
+            <option value="asset">Asset-Scoped (Single Project Lock)</option>
+            <option value="owner">Client-Scoped (Owner Lock)</option>
+            <option value="global">Global (Shared)</option>
+          </select>
+        </label>
+        <label>Bound Client / Owner
+          <select id="credModalOwner" name="owner_id"></select>
+        </label>
+        <label>Bound Asset
+          <select id="credModalAsset" name="asset_id"></select>
         </label>
         <label>Expiration Interval
           <select id="credModalInterval" name="rotation_interval_days">
@@ -230,22 +374,44 @@
             <option value="90">90 days</option>
             <option value="180">180 days</option>
             <option value="365">365 days (1 year)</option>
-            <option value="clear">Clear expiration (No expiration)</option>
+            <option value="clear">Clear expiration</option>
           </select>
         </label>
-        <label>Exact Expiration Date (YYYY-MM-DD)
+        <label>Exact Expiration Date
           <input id="credModalExpiresAt" name="expires_at" type="date" />
         </label>
-      </div>
-      <div class="fieldset">
-        <label class="checkbox-inline">
-          <input id="credModalAutoRotate" name="auto_rotate" type="checkbox" />
-          <strong>Enable Auto-Rotate?</strong> (marks key for automatic/guided rotation when expiring)
+        <label>AI Access Ceiling
+          <select id="credModalAiAccess" name="ai_access">
+            <option value="deny">Deny AI (Human-Only)</option>
+            <option value="read_only">Read-Only (verify / status)</option>
+            <option value="plan_and_dry_run">Plan &amp; Dry-Run Only</option>
+            <option value="deploy_with_approval">Deploy with Human Approval</option>
+            <option value="autonomous">Autonomous (Allowed Actions)</option>
+          </select>
         </label>
-        <p class="muted" style="margin-top:0.35rem;">
-          When enabled, expiring keys are flagged in status &amp; connectivity checks; keys that cannot be rotated via API open the direct console link.
-        </p>
       </div>
+
+      <fieldset class="fieldset">
+        <legend>Rotation &amp; AI Governance Contract</legend>
+        <div class="form-grid">
+          <label class="checkbox-inline">
+            <input id="credModalAutoRotate" name="auto_rotate" type="checkbox" />
+            Enable Auto-Rotate policy when expiring
+          </label>
+          <label class="checkbox-inline">
+            <input id="credModalHumanApproval" name="require_human_approval" type="checkbox" checked />
+            Require human approval for mutations
+          </label>
+          <label class="checkbox-inline">
+            <input id="credModalCrossTenant" name="cross_tenant_allowed" type="checkbox" />
+            Allow cross-client access (not recommended)
+          </label>
+          <label>Allowed AI Actions (comma-separated)
+            <input id="credModalActions" name="allowed_actions" value="verify, status, plan, dry_run" />
+          </label>
+        </div>
+      </fieldset>
+
       <div class="modal-foot">
         <span id="credModalCurrentStatus" class="muted"></span>
         <div class="modal-buttons">
@@ -254,25 +420,6 @@
         </div>
       </div>
     </form>
-  </dialog>
-
-  <!-- Formal Tool / Connectivity Fix Modal -->
-  <dialog id="toolDialog" class="modal">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3 id="toolModalTitle">Tool &amp; Connectivity Fix</h3>
-        <button type="button" id="btnCloseTool" class="btn btn-ghost">✕</button>
-      </div>
-      <p id="toolModalReason" class="muted"></p>
-      <div id="toolModalBody" class="tool-modal-body"></div>
-      <div class="modal-foot">
-        <button type="button" id="btnToolTestConn" class="btn btn-secondary">Run Connectivity Check</button>
-        <div class="modal-buttons">
-          <button type="button" id="btnToolFixKey" class="btn btn-primary" hidden>Configure API Key</button>
-          <button type="button" id="btnDoneTool" class="btn btn-ghost">Close</button>
-        </div>
-      </div>
-    </div>
   </dialog>
 
   <script src="/static/app.js"></script>

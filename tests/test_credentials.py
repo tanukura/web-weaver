@@ -154,3 +154,58 @@ def test_credential_policy_expiration_and_auto_rotate(tmp_path: Path) -> None:
 
     pol3 = store.upsert("CF_API_TOKEN", clear_expiry=True)
     assert pol3.evaluate()["expiration_status"] == "unset"
+
+
+def test_ai_governance_blocks_cross_tenant_and_cross_asset(tmp_path: Path) -> None:
+    from savage_web.contracts import authorize_ai_credential_use
+
+    store = CredentialPolicyStore(tmp_path / "credential_policies.json")
+    pol = store.upsert(
+        "fabl-forge__fabl-forge-web__CF_API_TOKEN",
+        scope_type="asset",
+        owner_id="fabl-forge",
+        asset_id="fabl-forge-web",
+        ai_access="deploy_with_approval",
+        allowed_actions=["verify", "status", "plan", "dry_run", "deploy"],
+        require_human_approval=True,
+    )
+
+    # Same tenant + same asset + read/plan allowed
+    ok = authorize_ai_credential_use(
+        pol, target_owner_id="fabl-forge", target_asset_id="fabl-forge-web", action="dry_run"
+    )
+    assert ok.allowed is True
+
+    # Cross-tenant blocked
+    bad_tenant = authorize_ai_credential_use(
+        pol, target_owner_id="tanukura", target_asset_id="fabl-forge-web", action="status"
+    )
+    assert bad_tenant.allowed is False
+    assert "Tenant boundary violation" in bad_tenant.reason
+
+    # Cross-asset blocked even within same tenant
+    bad_asset = authorize_ai_credential_use(
+        pol, target_owner_id="fabl-forge", target_asset_id="other-site", action="status"
+    )
+    assert bad_asset.allowed is False
+    assert "Asset boundary violation" in bad_asset.reason
+
+    # Mutating action requires human approval
+    needs_approval = authorize_ai_credential_use(
+        pol,
+        target_owner_id="fabl-forge",
+        target_asset_id="fabl-forge-web",
+        action="deploy",
+        human_approved=False,
+    )
+    assert needs_approval.allowed is False
+    assert needs_approval.requires_approval is True
+
+    approved = authorize_ai_credential_use(
+        pol,
+        target_owner_id="fabl-forge",
+        target_asset_id="fabl-forge-web",
+        action="deploy",
+        human_approved=True,
+    )
+    assert approved.allowed is True

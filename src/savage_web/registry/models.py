@@ -31,6 +31,12 @@ def _require_slug(value: Any, field_name: str) -> str:
     return text
 
 
+def slugify_owner(name: str) -> str:
+    """Derive a clean lowercase slug from an owner/client display name."""
+    slug = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+    return slug or "default"
+
+
 @dataclass(frozen=True)
 class Organization:
     """Top-level company/house metadata."""
@@ -45,6 +51,27 @@ class Organization:
             id=_require_slug(raw.get("id"), "organization.id"),
             name=_require_non_empty(raw.get("name"), "organization.name"),
             domain=_require_non_empty(raw.get("domain"), "organization.domain"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "domain": self.domain}
+
+
+@dataclass(frozen=True)
+class OwnerRecord:
+    """Client / business tenant owning one or more assets."""
+
+    id: str
+    name: str
+    domain: str | None = None
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> OwnerRecord:
+        domain = raw.get("domain")
+        return cls(
+            id=_require_slug(raw.get("id"), "owner.id"),
+            name=_require_non_empty(raw.get("name"), "owner.name"),
+            domain=str(domain).strip() or None if domain is not None else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -254,6 +281,7 @@ class AssetRegistry:
     schema_version: str
     organization: Organization
     assets: tuple[AssetRecord, ...]
+    owners: tuple[OwnerRecord, ...] = ()
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AssetRegistry:
@@ -263,6 +291,7 @@ class AssetRegistry:
         org_raw = raw.get("organization")
         if not isinstance(org_raw, dict):
             raise RegistryValidationError("Missing 'organization' object")
+        org = Organization.from_dict(org_raw)
         assets_raw = raw.get("assets")
         if not isinstance(assets_raw, list):
             raise RegistryValidationError("'assets' must be a list")
@@ -278,15 +307,39 @@ class AssetRegistry:
             seen_ids.add(record.id)
             assets.append(record)
 
+        owners_raw = raw.get("owners")
+        owners: list[OwnerRecord] = []
+        seen_owners: set[str] = set()
+        if isinstance(owners_raw, list):
+            for o_entry in owners_raw:
+                if not isinstance(o_entry, dict):
+                    raise RegistryValidationError("Each owner entry must be an object")
+                owner = OwnerRecord.from_dict(o_entry)
+                if owner.id not in seen_owners:
+                    seen_owners.add(owner.id)
+                    owners.append(owner)
+
+        if org.id not in seen_owners:
+            seen_owners.add(org.id)
+            owners.insert(0, OwnerRecord(id=org.id, name=org.name, domain=org.domain))
+
+        for asset in assets:
+            oid = slugify_owner(asset.owner)
+            if oid not in seen_owners:
+                seen_owners.add(oid)
+                owners.append(OwnerRecord(id=oid, name=asset.owner, domain=None))
+
         return cls(
             schema_version=version,
-            organization=Organization.from_dict(org_raw),
+            organization=org,
             assets=tuple(assets),
+            owners=tuple(owners),
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
             "organization": self.organization.to_dict(),
+            "owners": [o.to_dict() for o in self.owners],
             "assets": [a.to_dict() for a in self.assets],
         }

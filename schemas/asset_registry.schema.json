@@ -16,6 +16,19 @@
         "domain": { "type": "string", "minLength": 1 }
       }
     },
+    "owners": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "name": { "type": "string", "minLength": 1 },
+          "domain": { "type": ["string", "null"] }
+        }
+      }
+    },
     "assets": {
       "type": "array",
       "items": {
