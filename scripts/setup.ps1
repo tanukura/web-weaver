@@ -53,7 +53,7 @@ function Invoke-Native {
                 Write-Host $_.Exception.Message -ForegroundColor DarkYellow
             }
             else {
-                $_
+                Write-Host $_
             }
         }
         $code = $LASTEXITCODE
