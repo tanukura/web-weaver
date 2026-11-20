@@ -3,155 +3,160 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>savage-web · Multi-Tenant Web Control Plane</title>
+  <title>savage-web · Tanukura Control Plane</title>
   <link rel="stylesheet" href="/static/app.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="logo-mark">SW</div>
-      <div>
-        <div class="brand-line">
-          <h1>savage-web</h1>
+  <div class="app-frame">
+    <!-- Left Sidebar: Brand + Client Ownership Tree -->
+    <aside class="sidebar-nav">
+      <div class="sidebar-brand">
+        <div class="logo-mark">SW</div>
+        <div class="brand-text">
+          <strong>savage-web</strong>
+          <span id="orgMeta" class="muted">Control Plane</span>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-head">
+          <span>Workspace</span>
+        </div>
+        <nav class="nav-tabs" aria-label="Workspace Views">
+          <button type="button" class="nav-tab active" data-tab="overview">
+            <span>Sites &amp; Assets</span>
+            <span id="navAssetCount" class="nav-pill">0</span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="credentials">
+            <span>Credentials &amp; AI Keys</span>
+            <span id="navCredCount" class="nav-pill">0</span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="activity">
+            <span>Activity &amp; Console</span>
+            <span id="navDeployCount" class="nav-pill">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-section sidebar-tree-section">
+        <div class="sidebar-section-head">
+          <span>Clients &amp; Owners</span>
+          <button id="btnAddOwner" type="button" class="btn-link">+ Client</button>
+        </div>
+        <div id="ownerTree" class="owner-tree"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <span id="runtimeMeta" class="muted">Runtime: host</span>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-col">
+      <!-- Slim Top Header -->
+      <header class="topbar">
+        <div class="topbar-left">
           <span id="scopeBreadcrumb" class="breadcrumb">All Clients</span>
+          <input id="quickSearch" class="search-input" type="search" placeholder="Filter assets, domains, or keys…" aria-label="Filter assets" />
         </div>
-        <p id="orgMeta" class="muted">Multi-Tenant Web &amp; Asset Control Plane</p>
-      </div>
-    </div>
-    <div class="topbar-actions">
-      <button id="btnOpenRegister" class="btn btn-primary">+ Register Asset</button>
-      <button id="btnRefresh" class="btn btn-ghost" title="Refresh state &amp; probes">Refresh</button>
-      <button id="btnOpenSettings" class="btn btn-icon" title="Platform Settings" aria-label="Settings">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-      </button>
-    </div>
-  </header>
+        <div class="topbar-actions">
+          <button id="btnOpenRegister" type="button" class="btn btn-primary">+ Register Asset</button>
+          <button id="btnRefresh" type="button" class="btn btn-ghost">Refresh</button>
+          <button id="btnOpenSettings" type="button" class="btn btn-icon" title="Platform Settings" aria-label="Settings">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
 
-  <section class="connectivity-bar" aria-label="Site Health &amp; Connectivity">
-    <div class="connectivity-left">
-      <div class="segmented" role="group" aria-label="Site status filter">
-        <button class="seg-btn active" data-site-filter="all" id="siteFilterAll">All</button>
-        <button class="seg-btn" data-site-filter="up" id="siteFilterUp">Up</button>
-        <button class="seg-btn" data-site-filter="down" id="siteFilterDown">Down</button>
-      </div>
-      <div id="providerStatusStrip" class="chips"></div>
-    </div>
-    <div class="connectivity-right">
-      <span id="autoRefreshIndicator" class="muted">Auto-refresh: Off</span>
-      <button id="btnProbeNow" class="btn btn-ghost btn-sm">Re-check</button>
-    </div>
-  </section>
-
-  <div class="shell">
-    <!-- Left Pane: Client / Ownership Tree -->
-    <aside class="tree-pane">
-      <div class="tree-header">
-        <span>Clients &amp; Owners</span>
-        <button id="btnAddOwner" class="btn btn-ghost btn-sm">+ Client</button>
-      </div>
-      <div id="ownerTree" class="owner-tree"></div>
-    </aside>
-
-    <!-- Center Workspace: Asset Cards -->
-    <main class="center-pane">
-      <section class="panel assets-panel">
-        <div class="panel-head">
-          <div>
-            <h2 id="canvasTitle">All Assets</h2>
-            <p class="muted">Complete schema view (all fields rendered including null). Organized by client ownership.</p>
+      <!-- Clean Connectivity & Site Health Bar -->
+      <section class="connectivity-bar" aria-label="Site Health &amp; Connectivity">
+        <div class="connectivity-left">
+          <div class="segmented" role="group" aria-label="Site status filter">
+            <button type="button" class="seg-btn active" data-site-filter="all" id="siteFilterAll">All</button>
+            <button type="button" class="seg-btn" data-site-filter="up" id="siteFilterUp">Up</button>
+            <button type="button" class="seg-btn" data-site-filter="down" id="siteFilterDown">Down</button>
           </div>
-          <div class="filters">
-            <button class="chip-btn active" data-type-filter="all">All</button>
-            <button class="chip-btn" data-type-filter="web-site">Websites</button>
-            <button class="chip-btn" data-type-filter="tracked">Tracked Repos</button>
+          <div class="segmented" role="group" aria-label="Asset type filter">
+            <button type="button" class="seg-btn active" data-type-filter="all">All Types</button>
+            <button type="button" class="seg-btn" data-type-filter="web-site">Websites</button>
+            <button type="button" class="seg-btn" data-type-filter="tracked">Tracked Repos</button>
           </div>
         </div>
-        <div id="assetGrid" class="asset-grid"></div>
+        <div class="connectivity-right">
+          <div id="providerStatusStrip" class="chips"></div>
+          <span id="autoRefreshIndicator" class="muted">Auto: Off</span>
+          <button id="btnProbeNow" type="button" class="btn btn-ghost btn-sm">Re-check</button>
+        </div>
       </section>
 
-      <section class="panel console-panel">
-        <div class="panel-head">
-          <div>
-            <h2 id="consoleTitle">Operation Output</h2>
-            <p class="muted">Live site probes, deployment plans, dry-runs, and governance logs</p>
-          </div>
-          <button id="btnClearConsole" class="btn btn-ghost btn-sm">Clear</button>
-        </div>
-        <pre id="consoleOutput" class="console-output">Ready.</pre>
-      </section>
-    </main>
+      <!-- Main Workspace -->
+      <main class="workspace">
+        <!-- TAB 1: Overview / Sites & Assets -->
+        <section id="tabOverview" class="tab-panel active">
+          <div id="kpiGrid" class="kpi-grid"></div>
+          <div id="assetGrid" class="asset-grid"></div>
+        </section>
 
-    <!-- Right Pane: Scoped Credential Vault & AI Governance -->
-    <aside class="right-pane">
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>Credential Vault &amp; AI Governance</h2>
-            <p id="vaultMeta" class="muted">Loading vault…</p>
+        <!-- TAB 2: Credentials & AI Governance -->
+        <section id="tabCredentials" class="tab-panel" hidden>
+          <div class="section-banner">
+            <div>
+              <h2>Tenant &amp; Asset Credential Vault</h2>
+              <p id="vaultMeta" class="muted">Loading vault…</p>
+            </div>
+            <button id="btnNewKeyModal" type="button" class="btn btn-primary">+ Add Scoped Key</button>
           </div>
-        </div>
-        <div id="providerLinks" class="provider-links"></div>
-        <div id="credScopeBanner" class="scope-banner">Scope: All Tenants</div>
-        <div id="credList" class="cred-list"></div>
 
-        <form id="keyForm" class="key-form">
-          <div class="form-grid-tight">
-            <select id="keyBaseSelect" aria-label="Credential type">
-              <option value="CF_API_TOKEN">CF_API_TOKEN (Cloudflare)</option>
-              <option value="GOOGLE_API_KEY">GOOGLE_API_KEY (Google Cloud)</option>
-              <option value="GITHUB_TOKEN">GITHUB_TOKEN (GitHub)</option>
-              <option value="CUSTOM">Custom Key Name…</option>
-            </select>
-            <select id="keyScopeType" aria-label="Isolation scope">
-              <option value="asset">Asset-Scoped (Strict)</option>
-              <option value="owner">Client-Scoped</option>
-              <option value="global">Global (Shared)</option>
-            </select>
+          <div class="panel">
+            <div class="panel-head-inline">
+              <span class="section-label">Provider API Consoles</span>
+              <span id="credScopeBanner" class="scope-pill">Scope: All Tenants</span>
+            </div>
+            <div id="providerLinks" class="provider-links"></div>
           </div>
-          <input id="keyName" type="text" placeholder="Custom key name" hidden autocomplete="off" />
-          <div class="form-grid-tight" id="keyTargetRow">
-            <select id="keyOwnerSelect" aria-label="Owner tenant"></select>
-            <select id="keyAssetSelect" aria-label="Bound asset"></select>
-          </div>
-          <input id="keyValue" type="password" placeholder="Secret value (never shown or logged)" required autocomplete="new-password" />
-          <div class="form-grid-tight">
-            <select id="keyExpiryPreset" aria-label="Expiration interval">
-              <option value="">No expiration</option>
-              <option value="30">Expires in 30 days</option>
-              <option value="60">Expires in 60 days</option>
-              <option value="90" selected>Expires in 90 days</option>
-              <option value="180">Expires in 180 days</option>
-              <option value="365">Expires in 1 year</option>
-            </select>
-            <select id="keyAiAccess" aria-label="AI governance access">
-              <option value="read_only">AI: Read-Only</option>
-              <option value="plan_and_dry_run" selected>AI: Plan &amp; Dry-Run</option>
-              <option value="deploy_with_approval">AI: Deploy w/ Approval</option>
-              <option value="deny">AI: Deny Access</option>
-              <option value="autonomous">AI: Autonomous</option>
-            </select>
-          </div>
-          <div class="inline-row">
-            <label class="checkbox-inline"><input id="keyAutoRotate" type="checkbox" /> Auto-rotate</label>
-            <label class="checkbox-inline"><input id="keyHumanApproval" type="checkbox" checked /> Require approval</label>
-          </div>
-          <button type="submit" class="btn btn-primary">Save Scoped Key</button>
-        </form>
-      </section>
 
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>Recent Deployments</h2>
-            <p class="muted">Non-secret pipeline audit log</p>
+          <div id="credList" class="cred-grid"></div>
+        </section>
+
+        <!-- TAB 3: Activity & Console -->
+        <section id="tabActivity" class="tab-panel" hidden>
+          <div class="activity-grid">
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2 id="consoleTitle">Operation Output</h2>
+                  <p class="muted">Plans, dry-runs, live Cloudflare &amp; Cloud Run output</p>
+                </div>
+                <button id="btnClearConsole" type="button" class="btn btn-ghost btn-sm">Clear</button>
+              </div>
+              <pre id="consoleOutput" class="console-output">Ready.</pre>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Recent Deployments</h2>
+                  <p class="muted">Non-secret pipeline audit log</p>
+                </div>
+              </div>
+              <div id="historyList" class="history-list"></div>
+            </section>
           </div>
+        </section>
+      </main>
+
+      <!-- Compact Toast / Last Action Status Bar -->
+      <footer id="statusToast" class="status-toast" hidden>
+        <span id="statusToastText"></span>
+        <div class="toast-actions">
+          <button id="btnToastViewOutput" type="button" class="btn btn-ghost btn-sm">View Output</button>
+          <button id="btnToastDismiss" type="button" class="btn btn-ghost btn-sm">✕</button>
         </div>
-        <div id="historyList" class="history-list"></div>
-      </section>
-    </aside>
+      </footer>
+    </div>
   </div>
 
   <!-- Settings Modal -->
@@ -194,7 +199,7 @@
         <div class="muted" id="settingsStorageInfo"></div>
       </div>
       <div class="modal-foot">
-        <span class="muted">Saved for this savage-web instance</span>
+        <span class="muted">Persisted in savage-web state</span>
         <div class="modal-buttons">
           <button type="button" id="btnCancelSettings" class="btn btn-ghost">Cancel</button>
           <button type="submit" class="btn btn-primary">Save Settings</button>
@@ -337,7 +342,7 @@
     </form>
   </dialog>
 
-  <!-- Formal Credential Fix / Expiration / Auto-Rotate / AI Governance Modal -->
+  <!-- Formal Credential Fix / Add / Expiration / AI Governance Modal -->
   <dialog id="credDialog" class="modal">
     <form id="credForm" method="dialog" class="modal-card">
       <div class="modal-head">
@@ -347,8 +352,16 @@
       <p id="credModalHint" class="muted"></p>
       <div id="credModalLinkRow" class="provider-links" style="margin-top:0.6rem;"></div>
       <div class="form-grid" style="margin-top:0.65rem;">
-        <label class="full">Credential Key Name
-          <input id="credModalKey" name="key" readonly />
+        <label id="credPresetWrap">Provider Key Type
+          <select id="credModalBaseSelect">
+            <option value="CF_API_TOKEN">CF_API_TOKEN (Cloudflare)</option>
+            <option value="GOOGLE_API_KEY">GOOGLE_API_KEY (Google Cloud)</option>
+            <option value="GITHUB_TOKEN">GITHUB_TOKEN (GitHub)</option>
+            <option value="CUSTOM">Custom Key Name…</option>
+          </select>
+        </label>
+        <label>Credential Key Name
+          <input id="credModalKey" name="key" required />
         </label>
         <label class="full">Secret Value <span id="credSecretReqLabel" class="muted"></span>
           <input id="credModalValue" name="value" type="password" placeholder="Paste new API key / token" autocomplete="new-password" />

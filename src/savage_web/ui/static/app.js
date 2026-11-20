@@ -2,20 +2,36 @@
   const state = {
     data: null,
     connectivity: null,
+    activeTab: "overview", // overview | credentials | activity
     selectedOwnerId: null, // null = All Clients
     selectedAssetId: null,
     collapsedOwners: new Set(),
     typeFilter: "all",
     siteHealthFilter: "all", // all | up | down
+    searchQuery: "",
     refreshTimerId: null,
   };
 
   const el = (id) => document.getElementById(id);
 
-  function setConsole(title, payload) {
+  function setConsole(title, payload, showToast = false) {
     el("consoleTitle").textContent = title;
     el("consoleOutput").textContent =
       typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
+    if (showToast && state.activeTab !== "activity") {
+      el("statusToastText").textContent = title;
+      el("statusToast").hidden = false;
+    }
+  }
+
+  function switchTab(tabName) {
+    state.activeTab = tabName;
+    document.querySelectorAll(".nav-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tabName);
+    });
+    el("tabOverview").hidden = tabName !== "overview";
+    el("tabCredentials").hidden = tabName !== "credentials";
+    el("tabActivity").hidden = tabName !== "activity";
   }
 
   async function api(url, options = {}) {
@@ -43,8 +59,7 @@
       state.refreshTimerId = null;
     }
     const sec = Number(seconds || 0);
-    el("autoRefreshIndicator").textContent =
-      sec > 0 ? `Auto-refresh: every ${sec}s` : "Auto-refresh: Off";
+    el("autoRefreshIndicator").textContent = sec > 0 ? `Auto: ${sec}s` : "Auto: Off";
     if (sec > 0) {
       state.refreshTimerId = setInterval(() => {
         refresh().then(runConnectivityCheck);
@@ -54,8 +69,7 @@
 
   function getSiteHealthMap() {
     const map = {};
-    const sites = (state.connectivity && state.connectivity.sites) || [];
-    for (const s of sites) {
+    for (const s of (state.connectivity && state.connectivity.sites) || []) {
       map[s.asset_id] = s;
     }
     return map;
@@ -95,7 +109,7 @@
     ownerSelect.innerHTML = "";
     const optNoneOwner = document.createElement("option");
     optNoneOwner.value = "";
-    optNoneOwner.textContent = "— No Owner (Global) —";
+    optNoneOwner.textContent = "— Global (Shared) —";
     ownerSelect.appendChild(optNoneOwner);
     for (const o of owners) {
       const opt = document.createElement("option");
@@ -108,7 +122,7 @@
     assetSelect.innerHTML = "";
     const optNoneAsset = document.createElement("option");
     optNoneAsset.value = "";
-    optNoneAsset.textContent = "— Any / Owner-Wide —";
+    optNoneAsset.textContent = "— Owner-Wide —";
     assetSelect.appendChild(optNoneAsset);
     for (const a of assets) {
       if (!selectedOwnerId || a.owner_id === selectedOwnerId) {
@@ -122,17 +136,29 @@
   }
 
   function openCredModal(keyOrItem, context = {}) {
-    const item = typeof keyOrItem === "string" ? findCredentialMeta(keyOrItem) : keyOrItem;
+    const isNew = keyOrItem === null;
+    const item = isNew
+      ? { key: "CF_API_TOKEN", present: false }
+      : typeof keyOrItem === "string"
+      ? findCredentialMeta(keyOrItem)
+      : keyOrItem;
+
     const dialog = el("credDialog");
-    el("credModalTitle").textContent = item.present
+    el("credPresetWrap").hidden = !isNew;
+    el("credModalKey").readOnly = !isNew;
+    el("credModalKey").value = item.key;
+
+    el("credModalTitle").textContent = isNew
+      ? "Add Scoped Credential & AI Policy"
+      : item.present
       ? `Manage Credential · ${item.key}`
       : `Fix Missing Credential · ${item.key}`;
-    el("credModalKey").value = item.key;
     el("credModalValue").value = "";
-    el("credModalValue").required = !item.present;
-    el("credSecretReqLabel").textContent = item.present
-      ? "(leave blank to update scope, expiry, or AI governance only)"
-      : "(required to fix MISSING status)";
+    el("credModalValue").required = isNew || !item.present;
+    el("credSecretReqLabel").textContent =
+      isNew || !item.present
+        ? "(required)"
+        : "(leave blank to update scope, expiry, or AI governance only)";
     el("credModalHint").textContent =
       item.scopes_hint || "Store credential securely with tenant/asset isolation.";
 
@@ -157,27 +183,37 @@
       linkRow.appendChild(a2);
     }
 
-    const scopeType = context.scope_type || item.scope_type || "global";
-    const ownerId = context.owner_id !== undefined ? context.owner_id : item.owner_id || state.selectedOwnerId || "";
-    const assetId = context.asset_id !== undefined ? context.asset_id : item.asset_id || state.selectedAssetId || "";
+    const scopeType = context.scope_type || item.scope_type || (isNew ? "asset" : "global");
+    const ownerId =
+      context.owner_id !== undefined ? context.owner_id : item.owner_id || state.selectedOwnerId || "";
+    const assetId =
+      context.asset_id !== undefined ? context.asset_id : item.asset_id || state.selectedAssetId || "";
 
     el("credModalScope").value = scopeType;
     populateScopeSelects(el("credModalOwner"), el("credModalAsset"), ownerId, assetId);
 
+    const defDays =
+      state.data && state.data.ui_settings && state.data.ui_settings.default_expiry_days;
     el("credModalInterval").value = item.rotation_interval_days
       ? String(item.rotation_interval_days)
+      : isNew && defDays
+      ? String(defDays)
       : "";
     el("credModalExpiresAt").value = item.expires_at ? String(item.expires_at).slice(0, 10) : "";
     el("credModalAutoRotate").checked = Boolean(item.auto_rotate);
     el("credModalAiAccess").value = item.ai_access || "plan_and_dry_run";
     el("credModalHumanApproval").checked = item.require_human_approval !== false;
     el("credModalCrossTenant").checked = Boolean(item.cross_tenant_allowed);
-    el("credModalActions").value = (item.allowed_actions || ["verify", "status", "plan", "dry_run"]).join(", ");
+    el("credModalActions").value = (
+      item.allowed_actions || ["verify", "status", "plan", "dry_run"]
+    ).join(", ");
 
     const expLabel = item.expires_at
       ? `Expires ${item.expires_at} (${item.days_remaining}d left)`
       : "No expiration set";
-    el("credModalCurrentStatus").textContent = `${item.present ? "PRESENT" : "MISSING"} · ${expLabel}`;
+    el("credModalCurrentStatus").textContent = isNew
+      ? "New credential"
+      : `${item.present ? "PRESENT" : "MISSING"} · ${expLabel}`;
     dialog.showModal();
   }
 
@@ -214,7 +250,6 @@
       chev.type = "button";
       chev.className = "tree-chevron";
       chev.textContent = isCollapsed ? "▸" : "▾";
-      chev.title = isCollapsed ? "Expand" : "Collapse";
       chev.addEventListener("click", (ev) => {
         ev.stopPropagation();
         if (state.collapsedOwners.has(owner.id)) state.collapsedOwners.delete(owner.id);
@@ -287,8 +322,7 @@
 
     let upCount = 0;
     let downCount = 0;
-    const deployables = (assets || []).filter((a) => Boolean(a.deployment));
-    for (const a of deployables) {
+    for (const a of assets || []) {
       const up = isAssetUp(a, siteMap);
       if (up === true) upCount++;
       else if (up === false) downCount++;
@@ -305,13 +339,359 @@
       btn.className = `chip ${
         info.connected ? "ok" : info.status === "missing_credentials" ? "miss" : "err"
       }`;
-      btn.textContent = `${name.replace("_", " ")}: ${info.connected ? "ok" : info.status}`;
+      btn.textContent = `${name.replace("_", " ")}: ${info.connected ? "connected" : info.status}`;
       btn.title = info.detail || "";
       btn.addEventListener("click", () => {
         if (!info.connected && info.fix_key) openCredModal(info.fix_key);
-        else setConsole(`Connectivity · ${name}`, info);
+        else setConsole(`Connectivity · ${name}`, info, true);
       });
       strip.appendChild(btn);
+    }
+  }
+
+  function renderKpis(owners, assets, credentials) {
+    const grid = el("kpiGrid");
+    grid.innerHTML = "";
+    const siteMap = getSiteHealthMap();
+    const websites = assets.filter((a) => Boolean(a.deployment));
+    const upSites = websites.filter((a) => isAssetUp(a, siteMap) === true).length;
+    const presentCreds = credentials.filter((c) => c.present).length;
+
+    const cards = [
+      { label: "Clients / Owners", value: String(owners.length), sub: "Isolated tenant groups" },
+      { label: "Tracked Assets", value: String(assets.length), sub: `${websites.length} deployable websites` },
+      { label: "Live Websites", value: `${upSites}/${websites.length}`, sub: "HTTPS health checks" },
+      { label: "Vault Keys", value: `${presentCreds}/${credentials.length}`, sub: "Encrypted / CredMan" },
+    ];
+    for (const c of cards) {
+      const div = document.createElement("div");
+      div.className = "kpi-card";
+      div.innerHTML = `<div class="kpi-label">${c.label}</div><div class="kpi-value">${c.value}</div><div class="kpi-sub">${c.sub}</div>`;
+      grid.appendChild(div);
+    }
+  }
+
+  function makeKvItem(label, value) {
+    const div = document.createElement("div");
+    div.className = "kv-item";
+    const lbl = document.createElement("span");
+    lbl.className = "kv-label";
+    lbl.textContent = label;
+    const val = document.createElement("span");
+    val.className = "kv-value";
+    if (value === null || value === undefined || value === "") {
+      val.textContent = "null";
+      val.classList.add("is-null");
+    } else if (Array.isArray(value)) {
+      if (value.length === 0) {
+        val.textContent = "null";
+        val.classList.add("is-null");
+      } else {
+        val.textContent = value.join(", ");
+        val.title = val.textContent;
+      }
+    } else {
+      val.textContent = String(value);
+      val.title = val.textContent;
+    }
+    div.appendChild(lbl);
+    div.appendChild(val);
+    return div;
+  }
+
+  function renderAssets(assets) {
+    const grid = el("assetGrid");
+    grid.innerHTML = "";
+    const siteMap = getSiteHealthMap();
+    const q = state.searchQuery.trim().toLowerCase();
+
+    const filtered = (assets || []).filter((a) => {
+      if (state.selectedAssetId && a.id !== state.selectedAssetId) return false;
+      if (state.selectedOwnerId && a.owner_id !== state.selectedOwnerId) return false;
+      if (state.typeFilter === "web-site" && !a.deployment) return false;
+      if (state.typeFilter === "tracked" && a.deployment) return false;
+      if (state.siteHealthFilter === "up") return isAssetUp(a, siteMap) === true;
+      if (state.siteHealthFilter === "down") {
+        return Boolean(a.deployment) && isAssetUp(a, siteMap) === false;
+      }
+      if (q) {
+        const hay = `${a.id} ${a.name} ${a.owner} ${a.repo_url} ${
+          (a.deployment && a.deployment.cloudflare.domain) || ""
+        }`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (state.selectedAssetId) {
+      el("scopeBreadcrumb").textContent = `${getOwnerName(state.selectedOwnerId)} / ${state.selectedAssetId}`;
+    } else if (state.selectedOwnerId) {
+      el("scopeBreadcrumb").textContent = getOwnerName(state.selectedOwnerId);
+    } else {
+      el("scopeBreadcrumb").textContent = "All Clients";
+    }
+
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "panel muted";
+      empty.textContent = "No assets match the current client, status, or search filter.";
+      grid.appendChild(empty);
+      return;
+    }
+
+    for (const asset of filtered) {
+      const card = document.createElement("article");
+      card.className = "asset-card";
+
+      // Header
+      const header = document.createElement("div");
+      header.className = "asset-card-header";
+
+      const identity = document.createElement("div");
+      identity.className = "asset-identity";
+      const icon = document.createElement("div");
+      icon.className = "asset-icon";
+      icon.textContent = asset.deployment ? "WEB" : asset.asset_type === "control-plane" ? "CP" : "APP";
+
+      const titleGroup = document.createElement("div");
+      titleGroup.className = "asset-title-group";
+      const titleLine = document.createElement("div");
+      titleLine.className = "asset-title-line";
+      const strong = document.createElement("strong");
+      strong.textContent = asset.name;
+      const ownerBadge = document.createElement("span");
+      ownerBadge.className = "badge";
+      ownerBadge.textContent = asset.owner;
+      const tBadge = document.createElement("span");
+      tBadge.className = `badge ${asset.deployment ? "site" : ""}`;
+      tBadge.textContent = asset.asset_type;
+      const sBadge = document.createElement("span");
+      sBadge.className = `badge ${asset.status === "active" ? "active" : ""}`;
+      sBadge.textContent = asset.status;
+      titleLine.appendChild(strong);
+      titleLine.appendChild(ownerBadge);
+      titleLine.appendChild(tBadge);
+      titleLine.appendChild(sBadge);
+      titleGroup.appendChild(titleLine);
+
+      if (asset.deployment && asset.deployment.cloudflare && asset.deployment.cloudflare.domain) {
+        const domLink = document.createElement("a");
+        domLink.className = "asset-domain-link";
+        domLink.href = `https://${asset.deployment.cloudflare.domain}`;
+        domLink.target = "_blank";
+        domLink.rel = "noopener noreferrer";
+        domLink.textContent = `https://${asset.deployment.cloudflare.domain} ↗`;
+        titleGroup.appendChild(domLink);
+      } else {
+        const sub = document.createElement("span");
+        sub.className = "muted";
+        sub.textContent = asset.repo_url;
+        titleGroup.appendChild(sub);
+      }
+
+      identity.appendChild(icon);
+      identity.appendChild(titleGroup);
+
+      const headerRight = document.createElement("div");
+      headerRight.className = "asset-header-right";
+      const probe = siteMap[asset.id];
+      if (probe) {
+        const upBadge = document.createElement("span");
+        upBadge.className = `chip ${probe.domain_reachable ? "ok" : "err"}`;
+        upBadge.textContent = probe.domain_reachable
+          ? `UP · HTTP ${probe.domain_status}`
+          : `DOWN · ${probe.domain_status}`;
+        headerRight.appendChild(upBadge);
+      }
+      const idCode = document.createElement("code");
+      idCode.className = "muted";
+      idCode.textContent = asset.id;
+      headerRight.appendChild(idCode);
+
+      header.appendChild(identity);
+      header.appendChild(headerRight);
+      card.appendChild(header);
+
+      // Body: All 3 Sections (always rendered cleanly)
+      const body = document.createElement("div");
+      body.className = "asset-body";
+
+      const secSource = document.createElement("div");
+      secSource.className = "asset-section";
+      secSource.innerHTML = '<div class="asset-section-title">Identity &amp; Source</div>';
+      const kvSource = document.createElement("div");
+      kvSource.className = "kv-grid";
+      kvSource.appendChild(makeKvItem("Owner", asset.owner));
+      kvSource.appendChild(makeKvItem("Role", asset.role));
+      kvSource.appendChild(makeKvItem("Repo URL", asset.repo_url));
+      kvSource.appendChild(makeKvItem("Default Branch", asset.default_branch));
+      kvSource.appendChild(makeKvItem("Local Path", asset.local_path));
+      kvSource.appendChild(makeKvItem("Description", asset.description || null));
+      kvSource.appendChild(makeKvItem("Tags", asset.tags));
+      secSource.appendChild(kvSource);
+      body.appendChild(secSource);
+
+      const secCreds = document.createElement("div");
+      secCreds.className = "asset-section";
+      secCreds.innerHTML = '<div class="asset-section-title">Tenant Keys &amp; Integration</div>';
+      const kvCreds = document.createElement("div");
+      kvCreds.className = "kv-grid";
+
+      const reqItem = document.createElement("div");
+      reqItem.className = "kv-item";
+      reqItem.innerHTML = '<span class="kv-label">Required Credentials</span>';
+      const reqChips = document.createElement("div");
+      reqChips.className = "chips";
+      const reqKeys = asset.required_credentials || [];
+      if (!reqKeys.length) {
+        reqChips.innerHTML = '<span class="kv-value is-null">null</span>';
+      } else {
+        for (const k of reqKeys) {
+          const km = findCredentialMeta(k, asset);
+          const kb = document.createElement("button");
+          kb.type = "button";
+          kb.className = `chip ${km.present ? "ok" : "miss"}`;
+          kb.textContent = `${k}: ${km.present ? "ok" : "missing"}`;
+          kb.addEventListener("click", () =>
+            openCredModal(km.key ? km : k, {
+              scope_type: "asset",
+              owner_id: asset.owner_id,
+              asset_id: asset.id,
+            })
+          );
+          reqChips.appendChild(kb);
+        }
+      }
+      reqItem.appendChild(reqChips);
+      kvCreds.appendChild(reqItem);
+
+      const integ = asset.integration || {};
+      kvCreds.appendChild(makeKvItem("Dogfood With", integ.dogfood_with || null));
+      kvCreds.appendChild(makeKvItem("Control Plane Capable", integ.control_plane_capable ?? null));
+      kvCreds.appendChild(makeKvItem("External Runtime", integ.runtime_managed_externally ?? null));
+      secCreds.appendChild(kvCreds);
+      body.appendChild(secCreds);
+
+      const dep = asset.deployment || null;
+      const cr = (dep && dep.cloud_run) || {};
+      const cf = (dep && dep.cloudflare) || {};
+      const secDep = document.createElement("div");
+      secDep.className = "asset-section";
+      secDep.innerHTML = '<div class="asset-section-title">Deployment · Cloud Run &amp; Cloudflare</div>';
+      const kvDep = document.createElement("div");
+      kvDep.className = "kv-grid";
+      kvDep.appendChild(makeKvItem("Provider", dep ? dep.provider : null));
+      kvDep.appendChild(makeKvItem("Enabled", dep ? dep.enabled : null));
+      kvDep.appendChild(makeKvItem("Cloud Run Service", cr.service ?? null));
+      kvDep.appendChild(makeKvItem("Region", cr.region ?? null));
+      kvDep.appendChild(makeKvItem("Port", cr.port ?? null));
+      kvDep.appendChild(makeKvItem("GCP Project", cr.project ?? null));
+      kvDep.appendChild(makeKvItem("Origin Host", cr.origin_host ?? null));
+      kvDep.appendChild(makeKvItem("Domain", cf.domain ?? null));
+      kvDep.appendChild(makeKvItem("Hosts", cf.hosts ?? null));
+      kvDep.appendChild(makeKvItem("Worker Name", cf.worker_name ?? null));
+      kvDep.appendChild(makeKvItem("SSL Mode", cf.ssl_mode ?? null));
+      kvDep.appendChild(makeKvItem("Always HTTPS", cf.always_use_https ?? null));
+      secDep.appendChild(kvDep);
+      body.appendChild(secDep);
+
+      card.appendChild(body);
+
+      // Footer Toolbar
+      const footer = document.createElement("div");
+      footer.className = "asset-card-footer";
+      const leftBtns = document.createElement("div");
+      leftBtns.className = "asset-actions";
+      const rightBtns = document.createElement("div");
+      rightBtns.className = "asset-actions";
+
+      const mkBtn = (target, label, cls, fn) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `btn ${cls} btn-sm`;
+        b.textContent = label;
+        b.addEventListener("click", async () => {
+          b.disabled = true;
+          try {
+            await fn();
+          } finally {
+            b.disabled = false;
+          }
+        });
+        target.appendChild(b);
+      };
+
+      mkBtn(leftBtns, "Edit Fields", "btn-ghost", async () => openAssetModal(asset));
+      mkBtn(leftBtns, "+ Scoped Key", "btn-ghost", async () => {
+        const defaultBase =
+          (asset.required_credentials && asset.required_credentials[0]) || "CF_API_TOKEN";
+        const scopedKey = `${asset.owner_id}__${asset.id}__${defaultBase}`;
+        openCredModal(findCredentialMeta(scopedKey, asset), {
+          scope_type: "asset",
+          owner_id: asset.owner_id,
+          asset_id: asset.id,
+        });
+      });
+
+      if (asset.deployment) {
+        mkBtn(rightBtns, "Plan", "btn-secondary", async () => {
+          try {
+            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/plan`);
+            setConsole(`Deployment Plan · ${asset.id}`, res, true);
+          } catch (err) {
+            setConsole(`Plan Error · ${asset.id}`, { error: err.message }, true);
+          }
+        });
+        mkBtn(rightBtns, "Dry-Run", "btn-ghost", async () => {
+          try {
+            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/deploy`, {
+              method: "POST",
+              body: JSON.stringify({ dry_run: true }),
+            });
+            setConsole(`Dry-Run · ${asset.id}`, res, true);
+          } catch (err) {
+            setConsole(`Dry-Run Error · ${asset.id}`, { error: err.message }, true);
+          }
+        });
+        mkBtn(rightBtns, "CF Status", "btn-ghost", async () => {
+          try {
+            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/cloudflare/status`);
+            setConsole(`Cloudflare Status · ${asset.deployment.cloudflare.domain}`, res, true);
+          } catch (err) {
+            setConsole(`Cloudflare Status Error · ${asset.id}`, { error: err.message }, true);
+          }
+        });
+        mkBtn(rightBtns, "Sync CF", "btn-secondary", async () => {
+          if (!confirm(`Sync Cloudflare Worker & DNS for ${asset.deployment.cloudflare.domain}?`)) return;
+          try {
+            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/cloudflare/deploy`, {
+              method: "POST",
+              body: JSON.stringify({ dry_run: false }),
+            });
+            setConsole(`Cloudflare Synced · ${asset.id}`, res, true);
+          } catch (err) {
+            setConsole(`Cloudflare Sync Error · ${asset.id}`, { error: err.message }, true);
+          }
+        });
+        mkBtn(rightBtns, "Deploy Live", "btn-primary", async () => {
+          if (!confirm(`Run live Git -> Cloud Run -> Cloudflare deployment for '${asset.id}'?`)) return;
+          try {
+            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/deploy`, {
+              method: "POST",
+              body: JSON.stringify({ dry_run: false }),
+            });
+            setConsole(`Deployed · ${asset.id}`, res, true);
+            await refresh();
+          } catch (err) {
+            setConsole(`Deploy Error · ${asset.id}`, { error: err.message }, true);
+          }
+        });
+      }
+
+      footer.appendChild(leftBtns);
+      footer.appendChild(rightBtns);
+      card.appendChild(footer);
+      grid.appendChild(card);
     }
   }
 
@@ -336,35 +716,31 @@
 
     const banner = el("credScopeBanner");
     if (state.selectedAssetId) {
-      banner.textContent = `Showing keys for Asset: ${state.selectedAssetId} (+ Owner & Global fallback)`;
+      banner.textContent = `Scope: Asset ${state.selectedAssetId} (+ Owner & Global)`;
     } else if (state.selectedOwnerId) {
-      banner.textContent = `Showing keys for Client: ${getOwnerName(state.selectedOwnerId)} (+ Global fallback)`;
+      banner.textContent = `Scope: Client ${getOwnerName(state.selectedOwnerId)} (+ Global)`;
     } else {
-      banner.textContent = "Showing all Global, Client-Scoped, and Asset-Scoped keys";
+      banner.textContent = "Scope: All Clients & Global";
     }
 
-    const list = el("credList");
-    list.innerHTML = "";
-
+    const q = state.searchQuery.trim().toLowerCase();
     const filtered = (credentials || []).filter((item) => {
+      if (q && !`${item.key} ${item.provider || ""}`.toLowerCase().includes(q)) return false;
       if (!state.selectedOwnerId && !state.selectedAssetId) return true;
       if (item.scope_type === "global" || !item.scope_type) return true;
-      if (state.selectedAssetId && item.scope_type === "asset") {
-        return item.asset_id === state.selectedAssetId;
-      }
-      if (state.selectedOwnerId && item.owner_id) {
-        return item.owner_id === state.selectedOwnerId;
-      }
+      if (state.selectedAssetId && item.scope_type === "asset") return item.asset_id === state.selectedAssetId;
+      if (state.selectedOwnerId && item.owner_id) return item.owner_id === state.selectedOwnerId;
       return true;
     });
 
+    const list = el("credList");
+    list.innerHTML = "";
     for (const item of filtered) {
-      const row = document.createElement("div");
-      row.className = "cred-row";
+      const card = document.createElement("div");
+      card.className = "cred-card";
 
       const top = document.createElement("div");
-      top.className = "cred-row-top";
-
+      top.className = "cred-card-top";
       const left = document.createElement("div");
       const titleLine = document.createElement("div");
       const name = document.createElement("strong");
@@ -384,46 +760,47 @@
       src.textContent = item.present ? item.source || "present" : "not stored";
       left.appendChild(titleLine);
       left.appendChild(src);
-      if (item.scopes_hint) {
-        const hint = document.createElement("div");
-        hint.className = "cred-hint";
-        hint.textContent = item.scopes_hint;
-        left.appendChild(hint);
-      }
 
       const statusBtn = document.createElement("button");
       statusBtn.type = "button";
       statusBtn.className = `chip ${item.present ? "ok" : "miss"}`;
       statusBtn.textContent = item.present ? "PRESENT" : "MISSING";
-      statusBtn.title = item.present ? "Click to edit policy" : "Click to fix missing credential";
       statusBtn.addEventListener("click", () => openCredModal(item));
 
       top.appendChild(left);
       top.appendChild(statusBtn);
-      row.appendChild(top);
+      card.appendChild(top);
 
-      const metaBadges = document.createElement("div");
-      metaBadges.className = "cred-meta-badges";
+      if (item.scopes_hint) {
+        const hint = document.createElement("div");
+        hint.className = "muted";
+        hint.textContent = item.scopes_hint;
+        card.appendChild(hint);
+      }
+
+      const badges = document.createElement("div");
+      badges.className = "cred-meta-badges";
 
       const scopeBadge = document.createElement("button");
       scopeBadge.type = "button";
       scopeBadge.className = "chip";
-      if (item.scope_type === "asset" && item.asset_id) {
-        scopeBadge.textContent = `Scope: Asset (${item.asset_id})`;
-      } else if (item.scope_type === "owner" && item.owner_id) {
-        scopeBadge.textContent = `Scope: Client (${item.owner_id})`;
-      } else {
-        scopeBadge.textContent = "Scope: Global";
-      }
+      scopeBadge.textContent =
+        item.scope_type === "asset" && item.asset_id
+          ? `Asset: ${item.asset_id}`
+          : item.scope_type === "owner" && item.owner_id
+          ? `Client: ${item.owner_id}`
+          : "Global";
       scopeBadge.addEventListener("click", () => openCredModal(item));
-      metaBadges.appendChild(scopeBadge);
+      badges.appendChild(scopeBadge);
 
       const aiBadge = document.createElement("button");
       aiBadge.type = "button";
-      aiBadge.className = `chip ${item.ai_access === "deny" ? "err" : item.ai_access === "autonomous" ? "miss" : "ok"}`;
+      aiBadge.className = `chip ${
+        item.ai_access === "deny" ? "err" : item.ai_access === "autonomous" ? "miss" : "ok"
+      }`;
       aiBadge.textContent = `AI: ${item.ai_access || "plan_and_dry_run"}`;
       aiBadge.addEventListener("click", () => openCredModal(item));
-      metaBadges.appendChild(aiBadge);
+      badges.appendChild(aiBadge);
 
       const expBtn = document.createElement("button");
       expBtn.type = "button";
@@ -437,33 +814,37 @@
           ? "ok"
           : ""
       }`;
-      if (item.expires_at) {
-        const dLeft = item.days_remaining;
-        expBtn.textContent =
-          dLeft < 0 ? `Expired (${item.expires_at})` : `Expires ${item.expires_at} (${dLeft}d)`;
-      } else {
-        expBtn.textContent = "No expiry set";
-      }
+      expBtn.textContent = item.expires_at
+        ? item.days_remaining < 0
+          ? `Expired (${item.expires_at})`
+          : `Expires ${item.expires_at} (${item.days_remaining}d)`
+        : "No expiry set";
       expBtn.addEventListener("click", () => openCredModal(item));
-      metaBadges.appendChild(expBtn);
+      badges.appendChild(expBtn);
 
       const rotBtn = document.createElement("button");
       rotBtn.type = "button";
       rotBtn.className = `chip ${item.auto_rotate ? "ok" : ""}`;
       rotBtn.textContent = `Auto-rotate: ${item.auto_rotate ? "ON" : "OFF"}`;
       rotBtn.addEventListener("click", () => openCredModal(item));
-      metaBadges.appendChild(rotBtn);
+      badges.appendChild(rotBtn);
 
-      row.appendChild(metaBadges);
+      card.appendChild(badges);
 
-      const actions = document.createElement("div");
-      actions.className = "cred-row-actions";
+      const foot = document.createElement("div");
+      foot.className = "cred-card-footer";
+      const approvalNote = document.createElement("span");
+      approvalNote.className = "muted";
+      approvalNote.textContent = item.require_human_approval !== false ? "Human approval required" : "Autonomous mutations allowed";
+      const btns = document.createElement("div");
+      btns.className = "asset-actions";
+
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "btn btn-ghost btn-sm";
       editBtn.textContent = "Policy / Edit";
       editBtn.addEventListener("click", () => openCredModal(item));
-      actions.appendChild(editBtn);
+      btns.appendChild(editBtn);
 
       if (item.present) {
         const delBtn = document.createElement("button");
@@ -474,38 +855,20 @@
           if (!confirm(`Delete stored credential '${item.key}'?`)) return;
           try {
             const res = await api(`/api/keys/${encodeURIComponent(item.key)}`, { method: "DELETE" });
-            setConsole(`Deleted ${item.key}`, res);
+            setConsole(`Deleted ${item.key}`, res, true);
             await refresh();
           } catch (err) {
-            setConsole(`Error deleting ${item.key}`, { error: err.message });
+            setConsole(`Error deleting ${item.key}`, { error: err.message }, true);
           }
         });
-        actions.appendChild(delBtn);
+        btns.appendChild(delBtn);
       }
-      row.appendChild(actions);
-      list.appendChild(row);
-    }
-  }
 
-  function makeFieldEl(label, value) {
-    const div = document.createElement("div");
-    div.textContent = `${label}: `;
-    const code = document.createElement("code");
-    if (value === null || value === undefined || value === "") {
-      code.textContent = "null";
-      code.className = "is-null";
-    } else if (Array.isArray(value)) {
-      if (value.length === 0) {
-        code.textContent = "null";
-        code.className = "is-null";
-      } else {
-        code.textContent = value.join(", ");
-      }
-    } else {
-      code.textContent = String(value);
+      foot.appendChild(approvalNote);
+      foot.appendChild(btns);
+      card.appendChild(foot);
+      list.appendChild(card);
     }
-    div.appendChild(code);
-    return div;
   }
 
   function openAssetModal(asset = null) {
@@ -551,9 +914,7 @@
       form.elements.overwrite.checked = true;
     } else {
       el("registerModalTitle").textContent = "Register Website or Asset";
-      if (state.selectedOwnerId) {
-        form.elements.owner.value = getOwnerName(state.selectedOwnerId);
-      }
+      if (state.selectedOwnerId) form.elements.owner.value = getOwnerName(state.selectedOwnerId);
       const defReg = state.data && state.data.ui_settings && state.data.ui_settings.default_region;
       if (defReg) form.elements.region.value = defReg;
       form.elements.overwrite.checked = false;
@@ -561,262 +922,8 @@
     dialog.showModal();
   }
 
-  function renderAssets(assets) {
-    const grid = el("assetGrid");
-    grid.innerHTML = "";
-    const siteMap = getSiteHealthMap();
-
-    const filtered = (assets || []).filter((a) => {
-      if (state.selectedAssetId && a.id !== state.selectedAssetId) return false;
-      if (state.selectedOwnerId && a.owner_id !== state.selectedOwnerId) return false;
-      if (state.typeFilter === "web-site" && !a.deployment) return false;
-      if (state.typeFilter === "tracked" && a.deployment) return false;
-      if (state.siteHealthFilter === "up") return isAssetUp(a, siteMap) === true;
-      if (state.siteHealthFilter === "down") {
-        return Boolean(a.deployment) && isAssetUp(a, siteMap) === false;
-      }
-      return true;
-    });
-
-    if (state.selectedAssetId) {
-      el("canvasTitle").textContent = `Asset · ${state.selectedAssetId}`;
-      el("scopeBreadcrumb").textContent = `${getOwnerName(state.selectedOwnerId)} / ${state.selectedAssetId}`;
-    } else if (state.selectedOwnerId) {
-      el("canvasTitle").textContent = `${getOwnerName(state.selectedOwnerId)} · Assets`;
-      el("scopeBreadcrumb").textContent = getOwnerName(state.selectedOwnerId);
-    } else {
-      el("canvasTitle").textContent = "All Clients & Assets";
-      el("scopeBreadcrumb").textContent = "All Clients";
-    }
-
-    if (!filtered.length) {
-      const empty = document.createElement("p");
-      empty.className = "muted";
-      empty.textContent = "No assets match the current client / status filter.";
-      grid.appendChild(empty);
-      return;
-    }
-
-    for (const asset of filtered) {
-      const card = document.createElement("article");
-      card.className = "asset-card";
-
-      const top = document.createElement("div");
-      top.className = "asset-top";
-      const title = document.createElement("div");
-      title.className = "asset-title";
-      const strong = document.createElement("strong");
-      strong.textContent = asset.name;
-      const ownerBadge = document.createElement("span");
-      ownerBadge.className = "badge";
-      ownerBadge.textContent = asset.owner;
-      const tBadge = document.createElement("span");
-      tBadge.className = `badge ${asset.deployment ? "site" : ""}`;
-      tBadge.textContent = asset.asset_type;
-      const sBadge = document.createElement("span");
-      sBadge.className = `badge ${asset.status === "active" ? "active" : ""}`;
-      sBadge.textContent = asset.status;
-      title.appendChild(strong);
-      title.appendChild(ownerBadge);
-      title.appendChild(tBadge);
-      title.appendChild(sBadge);
-
-      const probe = siteMap[asset.id];
-      if (probe) {
-        const upBadge = document.createElement("span");
-        upBadge.className = `chip ${probe.domain_reachable ? "ok" : "err"}`;
-        upBadge.textContent = probe.domain_reachable ? `UP · ${probe.domain_status}` : `DOWN · ${probe.domain_status}`;
-        title.appendChild(upBadge);
-      }
-
-      top.appendChild(title);
-      const idSpan = document.createElement("code");
-      idSpan.textContent = asset.id;
-      top.appendChild(idSpan);
-      card.appendChild(top);
-
-      const sections = document.createElement("div");
-      sections.className = "asset-sections";
-
-      // Section 1: Identity & Source
-      const secSource = document.createElement("div");
-      secSource.className = "asset-section";
-      secSource.innerHTML = '<div class="asset-section-title">Identity &amp; Source</div>';
-      const metaSource = document.createElement("div");
-      metaSource.className = "asset-meta";
-      metaSource.appendChild(makeFieldEl("Owner", asset.owner));
-      metaSource.appendChild(makeFieldEl("Role", asset.role));
-      metaSource.appendChild(makeFieldEl("Repo URL", asset.repo_url));
-      metaSource.appendChild(makeFieldEl("Default Branch", asset.default_branch));
-      metaSource.appendChild(makeFieldEl("Local Path", asset.local_path));
-      metaSource.appendChild(makeFieldEl("Description", asset.description || null));
-      metaSource.appendChild(makeFieldEl("Tags", asset.tags));
-      secSource.appendChild(metaSource);
-      sections.appendChild(secSource);
-
-      // Section 2: Credentials & Integration
-      const secCreds = document.createElement("div");
-      secCreds.className = "asset-section";
-      secCreds.innerHTML = '<div class="asset-section-title">Tenant Keys &amp; Integration</div>';
-      const metaCreds = document.createElement("div");
-      metaCreds.className = "asset-meta";
-      const reqDiv = document.createElement("div");
-      reqDiv.textContent = "Required Keys: ";
-      const reqKeys = asset.required_credentials || [];
-      if (reqKeys.length === 0) {
-        const c = document.createElement("code");
-        c.className = "is-null";
-        c.textContent = "null";
-        reqDiv.appendChild(c);
-      } else {
-        for (const k of reqKeys) {
-          const km = findCredentialMeta(k, asset);
-          const kb = document.createElement("button");
-          kb.type = "button";
-          kb.className = `chip ${km.present ? "ok" : "miss"}`;
-          kb.textContent = `${k}: ${km.present ? "ok" : "missing"}`;
-          kb.addEventListener("click", () =>
-            openCredModal(km.key ? km : k, {
-              scope_type: "asset",
-              owner_id: asset.owner_id,
-              asset_id: asset.id,
-            })
-          );
-          reqDiv.appendChild(kb);
-        }
-      }
-      metaCreds.appendChild(reqDiv);
-      const integ = asset.integration || {};
-      metaCreds.appendChild(makeFieldEl("Dogfood With", integ.dogfood_with || null));
-      metaCreds.appendChild(makeFieldEl("Control Plane Capable", integ.control_plane_capable ?? null));
-      metaCreds.appendChild(makeFieldEl("External Runtime", integ.runtime_managed_externally ?? null));
-      secCreds.appendChild(metaCreds);
-      sections.appendChild(secCreds);
-
-      // Section 3: Deployment (always rendered even if null)
-      const dep = asset.deployment || null;
-      const cr = (dep && dep.cloud_run) || {};
-      const cf = (dep && dep.cloudflare) || {};
-      const secDep = document.createElement("div");
-      secDep.className = "asset-section";
-      secDep.innerHTML = '<div class="asset-section-title">Deployment · Cloud Run &amp; Cloudflare</div>';
-      const metaDep = document.createElement("div");
-      metaDep.className = "asset-meta";
-      metaDep.appendChild(makeFieldEl("Provider", dep ? dep.provider : null));
-      metaDep.appendChild(makeFieldEl("Enabled", dep ? dep.enabled : null));
-      metaDep.appendChild(makeFieldEl("Cloud Run Service", cr.service ?? null));
-      metaDep.appendChild(makeFieldEl("Region", cr.region ?? null));
-      metaDep.appendChild(makeFieldEl("Port", cr.port ?? null));
-      metaDep.appendChild(makeFieldEl("GCP Project", cr.project ?? null));
-      metaDep.appendChild(makeFieldEl("Origin Host", cr.origin_host ?? null));
-      metaDep.appendChild(makeFieldEl("Domain", cf.domain ?? null));
-      metaDep.appendChild(makeFieldEl("Hosts", cf.hosts ?? null));
-      metaDep.appendChild(makeFieldEl("Worker Name", cf.worker_name ?? null));
-      metaDep.appendChild(makeFieldEl("SSL Mode", cf.ssl_mode ?? null));
-      metaDep.appendChild(makeFieldEl("Always HTTPS", cf.always_use_https ?? null));
-      secDep.appendChild(metaDep);
-      sections.appendChild(secDep);
-
-      card.appendChild(sections);
-
-      const actions = document.createElement("div");
-      actions.className = "asset-actions";
-      const mkBtn = (label, cls, fn) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = `btn ${cls} btn-sm`;
-        b.textContent = label;
-        b.addEventListener("click", async () => {
-          b.disabled = true;
-          try {
-            await fn();
-          } finally {
-            b.disabled = false;
-          }
-        });
-        actions.appendChild(b);
-      };
-
-      mkBtn("Edit Fields", "btn-ghost", async () => openAssetModal(asset));
-      mkBtn("+ Scoped Key", "btn-ghost", async () => {
-        const defaultBase = (asset.required_credentials && asset.required_credentials[0]) || "CF_API_TOKEN";
-        const scopedKey = `${asset.owner_id}__${asset.id}__${defaultBase}`;
-        openCredModal(findCredentialMeta(scopedKey, asset), {
-          scope_type: "asset",
-          owner_id: asset.owner_id,
-          asset_id: asset.id,
-        });
-      });
-
-      if (asset.deployment) {
-        mkBtn("Plan", "btn-secondary", async () => {
-          try {
-            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/plan`);
-            setConsole(`Deployment Plan · ${asset.id}`, res);
-          } catch (err) {
-            setConsole(`Plan Error · ${asset.id}`, { error: err.message });
-          }
-        });
-
-        mkBtn("Dry-Run", "btn-ghost", async () => {
-          try {
-            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/deploy`, {
-              method: "POST",
-              body: JSON.stringify({ dry_run: true }),
-            });
-            setConsole(`Dry-Run · ${asset.id}`, res);
-          } catch (err) {
-            setConsole(`Dry-Run Error · ${asset.id}`, { error: err.message });
-          }
-        });
-
-        mkBtn("Cloudflare Status", "btn-ghost", async () => {
-          try {
-            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/cloudflare/status`);
-            setConsole(`Cloudflare Status · ${asset.deployment.cloudflare.domain}`, res);
-          } catch (err) {
-            setConsole(`Cloudflare Status Error · ${asset.id}`, { error: err.message });
-          }
-        });
-
-        mkBtn("Sync Cloudflare", "btn-secondary", async () => {
-          if (!confirm(`Sync Cloudflare Worker & DNS for ${asset.deployment.cloudflare.domain}?`)) {
-            return;
-          }
-          try {
-            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/cloudflare/deploy`, {
-              method: "POST",
-              body: JSON.stringify({ dry_run: false }),
-            });
-            setConsole(`Cloudflare Synced · ${asset.id}`, res);
-          } catch (err) {
-            setConsole(`Cloudflare Sync Error · ${asset.id}`, { error: err.message });
-          }
-        });
-
-        mkBtn("Deploy Live", "btn-primary", async () => {
-          if (!confirm(`Run live Git -> Cloud Run -> Cloudflare deployment for '${asset.id}'?`)) {
-            return;
-          }
-          try {
-            const res = await api(`/api/assets/${encodeURIComponent(asset.id)}/deploy`, {
-              method: "POST",
-              body: JSON.stringify({ dry_run: false }),
-            });
-            setConsole(`Deployed · ${asset.id}`, res);
-            await refresh();
-          } catch (err) {
-            setConsole(`Deploy Error · ${asset.id}`, { error: err.message });
-          }
-        });
-      }
-
-      card.appendChild(actions);
-      grid.appendChild(card);
-    }
-  }
-
   function renderHistory(records) {
+    el("navDeployCount").textContent = String((records || []).length);
     const list = el("historyList");
     list.innerHTML = "";
     if (!records || !records.length) {
@@ -829,22 +936,12 @@
     for (const rec of records) {
       const item = document.createElement("div");
       item.className = "history-item";
-      const head = document.createElement("div");
-      const title = document.createElement("strong");
-      title.textContent = rec.asset_id || "unknown";
-      const ts = document.createElement("span");
-      ts.className = "muted";
-      ts.textContent = ` · ${rec.timestamp || ""}`;
-      head.appendChild(title);
-      head.appendChild(ts);
-
+      item.innerHTML = `<strong>${rec.asset_id || "unknown"}</strong> <span class="muted">· ${rec.timestamp || ""}</span>`;
       const detail = document.createElement("div");
       detail.className = "muted";
       const sha = rec.git && rec.git.commit_sha ? rec.git.commit_sha.slice(0, 7) : "-";
       const host = rec.cloud_run && rec.cloud_run.origin_host ? rec.cloud_run.origin_host : "-";
       detail.textContent = `commit ${sha} · origin ${host}`;
-
-      item.appendChild(head);
       item.appendChild(detail);
       list.appendChild(item);
     }
@@ -852,16 +949,15 @@
 
   function updateView() {
     if (!state.data) return;
+    el("navAssetCount").textContent = String(state.data.assets.length);
+    const presentCreds = state.data.credentials.filter((c) => c.present).length;
+    el("navCredCount").textContent = `${presentCreds}/${state.data.credentials.length}`;
+
     renderOwnerTree(state.data.owners, state.data.assets);
     renderConnectivityStrip(state.connectivity, state.data.assets);
-    renderCredentials(state.data.credentials, state.data.storage);
+    renderKpis(state.data.owners, state.data.assets, state.data.credentials);
     renderAssets(state.data.assets);
-    populateScopeSelects(
-      el("keyOwnerSelect"),
-      el("keyAssetSelect"),
-      state.selectedOwnerId,
-      state.selectedAssetId
-    );
+    renderCredentials(state.data.credentials, state.data.storage);
   }
 
   async function runConnectivityCheck() {
@@ -872,7 +968,7 @@
       state.connectivity = conn;
       updateView();
     } catch (err) {
-      setConsole("Site & Provider Probe Error", { error: err.message });
+      setConsole("Probe Error", { error: err.message }, true);
     } finally {
       btn.disabled = false;
     }
@@ -885,16 +981,20 @@
       const settings = data.ui_settings || {};
       applyTheme(settings.theme || "dark");
       configureAutoRefresh(settings.refresh_interval_sec || 0);
-      el("orgMeta").textContent = `${data.organization.name} (${data.organization.domain}) · Multi-Tenant Control Plane`;
+      el("orgMeta").textContent = `${data.organization.name} · ${data.organization.domain}`;
+      el("runtimeMeta").textContent = `Runtime: ${data.runtime || "host"}`;
       renderProviderLinks(data.provider_links);
       renderHistory(data.recent_deployments);
       updateView();
     } catch (err) {
-      setConsole("Status Error", { error: err.message });
+      setConsole("Status Error", { error: err.message }, true);
     }
   }
 
-  // Filters
+  // Navigation & Filters
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
   document.querySelectorAll("[data-type-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("[data-type-filter]").forEach((b) => b.classList.remove("active"));
@@ -903,7 +1003,6 @@
       updateView();
     });
   });
-
   document.querySelectorAll("[data-site-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("[data-site-filter]").forEach((b) => b.classList.remove("active"));
@@ -913,80 +1012,35 @@
     });
   });
 
+  el("quickSearch").addEventListener("input", (e) => {
+    state.searchQuery = e.target.value || "";
+    updateView();
+  });
+
   el("btnRefresh").addEventListener("click", () => refresh().then(runConnectivityCheck));
   el("btnProbeNow").addEventListener("click", runConnectivityCheck);
   el("btnClearConsole").addEventListener("click", () => setConsole("Operation Output", "Cleared."));
-
-  // Quick-add scoped key form
-  el("keyBaseSelect").addEventListener("change", () => {
-    const isCustom = el("keyBaseSelect").value === "CUSTOM";
-    el("keyName").hidden = !isCustom;
-    el("keyName").required = isCustom;
+  el("btnToastViewOutput").addEventListener("click", () => {
+    el("statusToast").hidden = true;
+    switchTab("activity");
   });
-  el("keyScopeType").addEventListener("change", () => {
-    const sc = el("keyScopeType").value;
-    el("keyTargetRow").hidden = sc === "global";
-  });
-  el("keyOwnerSelect").addEventListener("change", () => {
-    populateScopeSelects(
-      el("keyOwnerSelect"),
-      el("keyAssetSelect"),
-      el("keyOwnerSelect").value,
-      ""
-    );
+  el("btnToastDismiss").addEventListener("click", () => {
+    el("statusToast").hidden = true;
   });
 
-  el("keyForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const baseChoice = el("keyBaseSelect").value;
-    const key = baseChoice === "CUSTOM" ? el("keyName").value.trim() : baseChoice;
-    const value = el("keyValue").value.trim();
-    const scopeType = el("keyScopeType").value;
-    const ownerId = el("keyOwnerSelect").value;
-    const assetId = el("keyAssetSelect").value;
-    const daysRaw = el("keyExpiryPreset").value;
-
-    if (!key || !value) return;
-    if (scopeType === "asset" && (!ownerId || !assetId)) {
-      setConsole("Validation Error", { error: "Select both Client and Asset for Asset-Scoped keys." });
-      return;
-    }
-    if (scopeType === "owner" && !ownerId) {
-      setConsole("Validation Error", { error: "Select a Client for Client-Scoped keys." });
-      return;
-    }
-
-    try {
-      const res = await api("/api/keys", {
-        method: "POST",
-        body: JSON.stringify({
-          key,
-          value,
-          scope_type: scopeType,
-          owner_id: ownerId || null,
-          asset_id: scopeType === "asset" ? assetId || null : null,
-          rotation_interval_days: daysRaw ? Number(daysRaw) : null,
-          auto_rotate: el("keyAutoRotate").checked,
-          ai_access: el("keyAiAccess").value,
-          require_human_approval: el("keyHumanApproval").checked,
-        }),
-      });
-      el("keyValue").value = "";
-      setConsole(`Stored ${res.key}`, res);
-      await refresh();
-    } catch (err) {
-      setConsole(`Error storing ${key}`, { error: err.message });
+  // Credentials Modal events
+  el("btnNewKeyModal").addEventListener("click", () => openCredModal(null));
+  el("credModalBaseSelect").addEventListener("change", () => {
+    const val = el("credModalBaseSelect").value;
+    if (val === "CUSTOM") {
+      el("credModalKey").value = "";
+      el("credModalKey").focus();
+    } else {
+      el("credModalKey").value = val;
     }
   });
-
-  // Credential Fix / Governance Modal events
   el("credModalOwner").addEventListener("change", () => {
-    populateScopeSelects(
-      el("credModalOwner"),
-      el("credModalAsset"),
-      el("credModalOwner").value,
-      ""
-    );
+    populateScopeSelects(el("credModalOwner"), el("credModalAsset"), el("credModalOwner").value, "");
   });
   el("btnCloseCred").addEventListener("click", () => el("credDialog").close());
   el("btnCancelCred").addEventListener("click", () => el("credDialog").close());
@@ -1019,11 +1073,11 @@
         ? await api("/api/keys", { method: "POST", body: JSON.stringify({ ...payload, value }) })
         : await api("/api/keys/policy", { method: "POST", body: JSON.stringify(payload) });
       el("credDialog").close();
-      setConsole(`Updated Policy · ${key}`, res);
+      setConsole(`Updated Policy · ${res.key || key}`, res, true);
       await refresh();
       await runConnectivityCheck();
     } catch (err) {
-      setConsole(`Error updating ${key}`, { error: err.message });
+      setConsole(`Error updating ${key}`, { error: err.message }, true);
     }
   });
 
@@ -1058,10 +1112,10 @@
       el("settingsDialog").close();
       applyTheme(updated.theme);
       configureAutoRefresh(updated.refresh_interval_sec);
-      setConsole("Platform Settings Saved", updated);
+      setConsole("Platform Settings Saved", updated, true);
       await refresh();
     } catch (err) {
-      setConsole("Settings Error", { error: err.message });
+      setConsole("Settings Error", { error: err.message }, true);
     }
   });
 
@@ -1075,20 +1129,16 @@
     try {
       const created = await api("/api/owners", {
         method: "POST",
-        body: JSON.stringify({
-          name: fd.get("name"),
-          id: fd.get("id"),
-          domain: fd.get("domain"),
-        }),
+        body: JSON.stringify({ name: fd.get("name"), id: fd.get("id"), domain: fd.get("domain") }),
       });
       el("ownerDialog").close();
       e.target.reset();
       state.selectedOwnerId = created.id;
       state.selectedAssetId = null;
-      setConsole(`Added Client ${created.name}`, created);
+      setConsole(`Added Client ${created.name}`, created, true);
       await refresh();
     } catch (err) {
-      setConsole("Add Client Error", { error: err.message });
+      setConsole("Add Client Error", { error: err.message }, true);
     }
   });
 
@@ -1126,16 +1176,13 @@
       overwrite: fd.get("overwrite") === "on",
     };
     try {
-      const created = await api("/api/assets", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      const created = await api("/api/assets", { method: "POST", body: JSON.stringify(payload) });
       dialog.close();
       e.target.reset();
-      setConsole(`Saved asset ${created.id}`, created);
+      setConsole(`Saved asset ${created.id}`, created, true);
       await refresh();
     } catch (err) {
-      setConsole("Asset Save Error", { error: err.message });
+      setConsole("Asset Save Error", { error: err.message }, true);
     }
   });
 
