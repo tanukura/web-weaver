@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Tanukura Asset & Repository Registry",
+  "type": "object",
+  "required": ["schema_version", "organization", "assets"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "organization": {
+      "type": "object",
+      "required": ["id", "name", "domain"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "name": { "type": "string", "minLength": 1 },
+        "domain": { "type": "string", "minLength": 1 }
+      }
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "asset_type", "role", "repo_url", "default_branch", "owner", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "name": { "type": "string", "minLength": 1 },
+          "asset_type": {
+            "type": "string",
+            "enum": ["web-site", "product-platform", "control-plane", "library", "service"]
+          },
+          "role": { "type": "string", "minLength": 1 },
+          "repo_url": { "type": "string", "minLength": 1 },
+          "default_branch": { "type": "string", "minLength": 1 },
+          "local_path": { "type": ["string", "null"] },
+          "owner": { "type": "string", "minLength": 1 },
+          "status": {
+            "type": "string",
+            "enum": ["active", "registered", "planned", "archived"]
+          },
+          "description": { "type": "string" },
+          "required_credentials": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "deployment": {
+            "type": ["object", "null"],
+            "required": ["provider", "cloud_run", "cloudflare"],
+            "additionalProperties": false,
+            "properties": {
+              "provider": { "type": "string", "const": "cloudrun-cloudflare" },
+              "enabled": { "type": "boolean" },
+              "cloud_run": {
+                "type": "object",
+                "required": ["service", "region", "port", "allow_unauthenticated"],
+                "additionalProperties": false,
+                "properties": {
+                  "project": { "type": ["string", "null"] },
+                  "service": { "type": "string", "minLength": 1 },
+                  "region": { "type": "string", "minLength": 1 },
+                  "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                  "allow_unauthenticated": { "type": "boolean" },
+                  "source_dir": { "type": "string" },
+                  "artifact_registry_repo": { "type": ["string", "null"] },
+                  "origin_host": { "type": ["string", "null"] }
+                }
+              },
+              "cloudflare": {
+                "type": "object",
+                "required": ["domain", "hosts", "worker_name"],
+                "additionalProperties": false,
+                "properties": {
+                  "domain": { "type": "string", "minLength": 1 },
+                  "hosts": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string" }
+                  },
+                  "worker_name": { "type": "string", "minLength": 1 },
+                  "worker_script": { "type": ["string", "null"] },
+                  "compatibility_date": { "type": "string" },
+                  "always_use_https": { "type": "boolean" },
+                  "ssl_mode": { "type": "string", "enum": ["flexible", "full", "strict"] }
+                }
+              }
+            }
+          },
+          "integration": {
+            "type": ["object", "null"],
+            "additionalProperties": true,
+            "properties": {
+              "dogfood_with": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "control_plane_capable": { "type": "boolean" },
+              "runtime_managed_externally": { "type": "boolean" }
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

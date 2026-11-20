@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "savage-web Deployment Plan",
+  "type": "object",
+  "required": ["asset_id", "dry_run", "git", "cloud_run", "cloudflare", "required_credentials"],
+  "additionalProperties": false,
+  "properties": {
+    "asset_id": { "type": "string" },
+    "dry_run": { "type": "boolean" },
+    "required_credentials": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "git": {
+      "type": "object",
+      "required": ["repo_url", "branch", "local_path", "commit_sha"],
+      "properties": {
+        "repo_url": { "type": "string" },
+        "branch": { "type": "string" },
+        "local_path": { "type": ["string", "null"] },
+        "commit_sha": { "type": ["string", "null"] }
+      }
+    },
+    "cloud_run": {
+      "type": "object",
+      "required": ["service", "region", "commands", "origin_host"],
+      "properties": {
+        "service": { "type": "string" },
+        "region": { "type": "string" },
+        "commands": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+        "origin_host": { "type": ["string", "null"] }
+      }
+    },
+    "cloudflare": {
+      "type": "object",
+      "required": ["domain", "hosts", "worker_name", "origin_host"],
+      "properties": {
+        "domain": { "type": "string" },
+        "hosts": { "type": "array", "items": { "type": "string" } },
+        "worker_name": { "type": "string" },
+        "origin_host": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "schema_version": "1.0",
+  "organization": {
+    "id": "tanukura",
+    "name": "Tanukura",
+    "domain": "tanukura.com"
+  },
+  "assets": [
+    {
+      "id": "savage-web",
+      "name": "savage-web",
+      "asset_type": "control-plane",
+      "role": "web-and-asset-platform",
+      "repo_url": "https://github.com/savagenights/savage-web.git",
+      "default_branch": "main",
+      "local_path": null,
+      "owner": "Tanukura",
+      "status": "active",
+      "description": "Web deployment pipeline, credential manager, and company asset registry.",
+      "required_credentials": [
+        "GITHUB_TOKEN",
+        "CF_API_TOKEN"
+      ],
+      "deployment": null,
+      "integration": {
+        "dogfood_with": ["raccoon"],
+        "control_plane_capable": true,
+        "runtime_managed_externally": false
+      },
+      "tags": ["platform", "control-plane", "cloudflare", "cloud-run"]
+    },
+    {
+      "id": "raccoon",
+      "name": "Raccoon",
+      "asset_type": "product-platform",
+      "role": "flagship-product",
+      "repo_url": "https://github.com/savagenights/raccoon.git",
+      "default_branch": "main",
+      "local_path": null,
+      "owner": "Tanukura",
+      "status": "registered",
+      "description": "Tanukura flagship product repository (tracked asset; runtime/product features managed separately).",
+      "required_credentials": [
+        "GITHUB_TOKEN"
+      ],
+      "deployment": null,
+      "integration": {
+        "dogfood_with": ["savage-web"],
+        "control_plane_capable": true,
+        "runtime_managed_externally": true
+      },
+      "tags": ["flagship", "tanukura", "product", "dogfood-hook"]
+    },
+    {
+      "id": "fabl-forge-web",
+      "name": "FABL FORGE Web",
+      "asset_type": "web-site",
+      "role": "reference-deployment",
+      "repo_url": "https://github.com/fablforge/fabl-forge-web.git",
+      "default_branch": "main",
+      "local_path": "F:/FABL_FORGE/fabl-forge-web",
+      "owner": "Tanukura",
+      "status": "active",
+      "description": "Reference static container web deployment using Git -> Google Cloud Run -> Cloudflare Worker edge routing.",
+      "required_credentials": [
+        "CF_API_TOKEN"
+      ],
+      "deployment": {
+        "provider": "cloudrun-cloudflare",
+        "enabled": true,
+        "cloud_run": {
+          "project": null,
+          "service": "fabl-forge-web",
+          "region": "us-central1",
+          "port": 8080,
+          "allow_unauthenticated": true,
+          "source_dir": ".",
+          "artifact_registry_repo": null,
+          "origin_host": "web-240276940413.us-central1.run.app"
+        },
+        "cloudflare": {
+          "domain": "fablforge.com",
+          "hosts": ["fablforge.com", "www.fablforge.com"],
+          "worker_name": "fablforge-web",
+          "worker_script": "cloudflare/worker.js",
+          "compatibility_date": "2024-09-23",
+          "always_use_https": true,
+          "ssl_mode": "strict"
+        }
+      },
+      "integration": {
+        "dogfood_with": ["savage-web"],
+        "control_plane_capable": false,
+        "runtime_managed_externally": false
+      },
+      "tags": ["website", "reference", "cloud-run", "cloudflare"]
+    }
+  ]
+}
