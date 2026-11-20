@@ -130,3 +130,22 @@ def test_cloudflare_deploy_site_preserves_mx_and_updates_web_dns(tmp_path: Path)
     dns_del_idx = next(i for i, (m, p) in enumerate(methods_paths) if m == "DELETE" and "/dns_records/" in p)
     assert worker_idx < dns_del_idx
     assert json.dumps(res)
+
+
+def test_verify_token_supports_account_api_tokens() -> None:
+    from savage_web.pipeline.cloudflare import CloudflareError
+
+    class AccountTokenClient(CloudflareClient):
+        def call(self, method: str, path: str, body=None, data=None, content_type="application/json") -> Any:
+            if path == "/user/tokens/verify":
+                raise CloudflareError("GET /user/tokens/verify failed: 1000: Invalid API Token")
+            if path.startswith("/accounts?"):
+                return [{"id": "acct-99", "name": "Tanukura"}]
+            if path == "/accounts/acct-99/tokens/verify":
+                return {"id": "tok-acct-1", "status": "active"}
+            raise AssertionError(f"Unexpected path: {path}")
+
+    res = AccountTokenClient("dummy-token").verify_token()
+    assert res["status"] == "active"
+    assert res["token_scope"] == "account"
+    assert res["account_id"] == "acct-99"

@@ -128,8 +128,37 @@ class CloudflareClient:
         return payload["result"]
 
     def verify_token(self) -> dict[str, Any]:
-        """Verify token validity via ``/user/tokens/verify``."""
-        return self.call("GET", "/user/tokens/verify")
+        """Verify either a User API Token or an Account API Token."""
+        try:
+            res = self.call("GET", "/user/tokens/verify")
+            return {**res, "token_scope": "user"}
+        except CloudflareError as user_err:
+            # Account-owned API tokens fail /user/tokens/verify (code 1000) and
+            # verify via /accounts/<id>/tokens/verify or /zones access instead.
+            try:
+                accounts = self.call("GET", "/accounts?per_page=5")
+            except CloudflareError:
+                accounts = []
+            for acct in accounts:
+                acct_id = acct.get("id")
+                if not acct_id:
+                    continue
+                try:
+                    res = self.call("GET", f"/accounts/{acct_id}/tokens/verify")
+                    return {**res, "token_scope": "account", "account_id": acct_id}
+                except CloudflareError:
+                    continue
+            try:
+                zones = self.call("GET", "/zones?per_page=1")
+                if zones:
+                    return {
+                        "id": "zone-scoped",
+                        "status": "active",
+                        "token_scope": "account-or-zone",
+                    }
+            except CloudflareError:
+                pass
+            raise user_err
 
     def get_zone(self, domain: str) -> dict[str, Any]:
         """Look up the Cloudflare zone for ``domain``."""
