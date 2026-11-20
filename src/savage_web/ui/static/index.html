@@ -17,18 +17,29 @@
     </div>
     <div class="topbar-actions">
       <div id="toolChips" class="chips"></div>
-      <button id="btnVerifyCf" class="btn btn-secondary">Verify Cloudflare</button>
+      <button id="btnTestConnectivity" class="btn btn-secondary">Check Connectivity</button>
+      <button id="btnVerifyCf" class="btn btn-ghost">Verify Cloudflare</button>
       <button id="btnOpenRegister" class="btn btn-primary">+ Register Website / Asset</button>
       <button id="btnRefresh" class="btn btn-ghost" title="Refresh">Refresh</button>
     </div>
   </header>
+
+  <section class="connectivity-bar" aria-label="Provider Connectivity">
+    <div class="connectivity-left">
+      <span class="connectivity-label">Connectivity:</span>
+      <div id="connectivityPills" class="chips">
+        <span class="chip">Click "Check Connectivity" to probe Cloudflare, Google Cloud, GitHub &amp; Sites</span>
+      </div>
+    </div>
+    <div id="runtimeBadge" class="muted"></div>
+  </section>
 
   <main class="layout">
     <section class="panel assets-panel">
       <div class="panel-head">
         <div>
           <h2>Websites &amp; Company Assets</h2>
-          <p class="muted">Manage registered repositories, Cloud Run services, and Cloudflare edge routing.</p>
+          <p class="muted">All fields are shown on every card (including null fields). Click Edit Fields to populate or update any site.</p>
         </div>
         <div class="filters">
           <button class="chip-btn active" data-filter="all">All</button>
@@ -43,7 +54,7 @@
       <section class="panel">
         <div class="panel-head">
           <div>
-            <h2>Credential Vault</h2>
+            <h2>Credential Vault &amp; Expiration</h2>
             <p id="vaultMeta" class="muted">Checking OS Credential Manager…</p>
           </div>
         </div>
@@ -52,6 +63,17 @@
         <form id="keyForm" class="key-form">
           <input id="keyName" type="text" placeholder="Key name (e.g. CF_API_TOKEN)" required autocomplete="off" />
           <input id="keyValue" type="password" placeholder="Secret value (never shown)" required autocomplete="new-password" />
+          <div class="inline-row">
+            <select id="keyExpiryPreset" aria-label="Expiration interval">
+              <option value="">No expiration</option>
+              <option value="30">Expires in 30 days</option>
+              <option value="60">Expires in 60 days</option>
+              <option value="90" selected>Expires in 90 days</option>
+              <option value="180">Expires in 180 days</option>
+              <option value="365">Expires in 1 year</option>
+            </select>
+            <label class="checkbox-inline"><input id="keyAutoRotate" type="checkbox" /> Auto-rotate</label>
+          </div>
           <button type="submit" class="btn btn-primary">Save to Vault</button>
         </form>
       </section>
@@ -72,17 +94,18 @@
     <div class="panel-head">
       <div>
         <h2 id="consoleTitle">Operation Output</h2>
-        <p class="muted">Plan previews, dry-run outputs, and live Cloudflare / Cloud Run responses</p>
+        <p class="muted">Connectivity checks, plan previews, dry-run outputs, and live responses</p>
       </div>
       <button id="btnClearConsole" class="btn btn-ghost">Clear</button>
     </div>
-    <pre id="consoleOutput" class="console-output">Ready. Select an action on any website above.</pre>
+    <pre id="consoleOutput" class="console-output">Ready. Click any MISSING badge/chip to fix it, or click Check Connectivity.</pre>
   </section>
 
+  <!-- Register / Edit Asset Modal -->
   <dialog id="registerDialog" class="modal">
     <form id="registerForm" method="dialog" class="modal-card">
       <div class="modal-head">
-        <h3>Register Website or Company Asset</h3>
+        <h3 id="registerModalTitle">Register Website or Company Asset</h3>
         <button type="button" id="btnCloseRegister" class="btn btn-ghost">✕</button>
       </div>
       <div class="form-grid">
@@ -101,8 +124,19 @@
             <option value="library">library</option>
           </select>
         </label>
+        <label>Status
+          <select name="status">
+            <option value="active">active</option>
+            <option value="registered">registered</option>
+            <option value="planned">planned</option>
+            <option value="archived">archived</option>
+          </select>
+        </label>
         <label>Role
           <input name="role" value="company-site" required />
+        </label>
+        <label>Owner
+          <input name="owner" value="Tanukura" required />
         </label>
         <label class="full">Git Repository URL
           <input name="repo_url" required placeholder="https://github.com/savagenights/tanukura-web.git" />
@@ -110,8 +144,17 @@
         <label>Default Branch
           <input name="default_branch" value="main" required />
         </label>
-        <label>Local Checkout Path (optional)
+        <label>Local Checkout Path
           <input name="local_path" placeholder="F:/tanukura-web" />
+        </label>
+        <label class="full">Description
+          <input name="description" placeholder="Short description of this asset or site" />
+        </label>
+        <label>Required Credentials (comma-separated)
+          <input name="required_credentials" placeholder="CF_API_TOKEN, GOOGLE_API_KEY" />
+        </label>
+        <label>Tags (comma-separated)
+          <input name="tags" placeholder="website, cloud-run, cloudflare" />
         </label>
       </div>
 
@@ -130,23 +173,106 @@
           <label>Cloud Run Region
             <input name="region" value="us-central1" />
           </label>
+          <label>GCP Project (optional)
+            <input name="project" placeholder="my-gcp-project" />
+          </label>
+          <label>Origin Host (*.run.app)
+            <input name="origin_host" placeholder="service-123.us-central1.run.app" />
+          </label>
           <label>Cloudflare Worker Name
             <input name="worker_name" placeholder="tanukura-web" />
           </label>
           <label>Container Port
             <input name="port" type="number" value="8080" min="1" max="65535" />
           </label>
+          <label>SSL Mode
+            <select name="ssl_mode">
+              <option value="strict">strict</option>
+              <option value="full">full</option>
+              <option value="flexible">flexible</option>
+            </select>
+          </label>
+          <label class="checkbox-inline"><input type="checkbox" name="always_use_https" checked /> Always Use HTTPS</label>
         </div>
       </fieldset>
 
       <div class="modal-foot">
-        <label class="checkbox-inline"><input type="checkbox" name="overwrite" /> Overwrite if ID exists</label>
+        <label class="checkbox-inline"><input type="checkbox" name="overwrite" /> Overwrite existing asset</label>
         <div class="modal-buttons">
           <button type="button" id="btnCancelRegister" class="btn btn-ghost">Cancel</button>
           <button type="submit" class="btn btn-primary">Save Asset</button>
         </div>
       </div>
     </form>
+  </dialog>
+
+  <!-- Formal Credential Fix / Expiration / Auto-Rotate Modal -->
+  <dialog id="credDialog" class="modal">
+    <form id="credForm" method="dialog" class="modal-card">
+      <div class="modal-head">
+        <h3 id="credModalTitle">Configure Credential</h3>
+        <button type="button" id="btnCloseCred" class="btn btn-ghost">✕</button>
+      </div>
+      <p id="credModalHint" class="muted"></p>
+      <div id="credModalLinkRow" class="provider-links" style="margin-top:0.6rem;"></div>
+      <div class="form-grid" style="margin-top:0.65rem;">
+        <label class="full">Credential Key Name
+          <input id="credModalKey" name="key" readonly />
+        </label>
+        <label class="full">Secret Value <span id="credSecretReqLabel" class="muted">(leave blank to update expiry/auto-rotate only)</span>
+          <input id="credModalValue" name="value" type="password" placeholder="Paste new API key / token" autocomplete="new-password" />
+        </label>
+        <label>Expiration Interval
+          <select id="credModalInterval" name="rotation_interval_days">
+            <option value="">Keep current / custom date</option>
+            <option value="30">30 days</option>
+            <option value="60">60 days</option>
+            <option value="90">90 days</option>
+            <option value="180">180 days</option>
+            <option value="365">365 days (1 year)</option>
+            <option value="clear">Clear expiration (No expiration)</option>
+          </select>
+        </label>
+        <label>Exact Expiration Date (YYYY-MM-DD)
+          <input id="credModalExpiresAt" name="expires_at" type="date" />
+        </label>
+      </div>
+      <div class="fieldset">
+        <label class="checkbox-inline">
+          <input id="credModalAutoRotate" name="auto_rotate" type="checkbox" />
+          <strong>Enable Auto-Rotate?</strong> (marks key for automatic/guided rotation when expiring)
+        </label>
+        <p class="muted" style="margin-top:0.35rem;">
+          When enabled, expiring keys are flagged in status &amp; connectivity checks; keys that cannot be rotated via API open the direct console link.
+        </p>
+      </div>
+      <div class="modal-foot">
+        <span id="credModalCurrentStatus" class="muted"></span>
+        <div class="modal-buttons">
+          <button type="button" id="btnCancelCred" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save &amp; Verify</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Formal Tool / Connectivity Fix Modal -->
+  <dialog id="toolDialog" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="toolModalTitle">Tool &amp; Connectivity Fix</h3>
+        <button type="button" id="btnCloseTool" class="btn btn-ghost">✕</button>
+      </div>
+      <p id="toolModalReason" class="muted"></p>
+      <div id="toolModalBody" class="tool-modal-body"></div>
+      <div class="modal-foot">
+        <button type="button" id="btnToolTestConn" class="btn btn-secondary">Run Connectivity Check</button>
+        <div class="modal-buttons">
+          <button type="button" id="btnToolFixKey" class="btn btn-primary" hidden>Configure API Key</button>
+          <button type="button" id="btnDoneTool" class="btn btn-ghost">Close</button>
+        </div>
+      </div>
+    </div>
   </dialog>
 
   <script src="/static/app.js"></script>

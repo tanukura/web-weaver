@@ -47,6 +47,13 @@ class PlatformPaths:
     templates_dir: Path
     state_dir: Path
     deploy_log_file: Path
+    credential_policies_file: Path = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.credential_policies_file is None:
+            object.__setattr__(
+                self, "credential_policies_file", self.state_dir / "credential_policies.json"
+            )
 
     @classmethod
     def discover(cls, repo_root: Path | None = None, state_dir: Path | None = None) -> PlatformPaths:
@@ -59,4 +66,5 @@ class PlatformPaths:
             templates_dir=root / "templates",
             state_dir=state,
             deploy_log_file=state / "deployments.jsonl",
+            credential_policies_file=state / "credential_policies.json",
         )

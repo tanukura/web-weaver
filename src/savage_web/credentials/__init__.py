@@ -6,6 +6,7 @@ extracted into an independent package.
 """
 
 from .backends import describe_platform_storage
+from .metadata import CredentialPolicy, CredentialPolicyStore
 from .store import KeyringVault, SecretStore, StoreResult
 from .workflow import (
     CredentialCheckResult,
@@ -17,6 +18,8 @@ from .workflow import (
 
 __all__ = [
     "CredentialCheckResult",
+    "CredentialPolicy",
+    "CredentialPolicyStore",
     "KeyringVault",
     "MissingCredentialError",
     "SecretStore",

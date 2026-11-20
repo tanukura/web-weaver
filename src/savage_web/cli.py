@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import PlatformPaths
+from .credentials.metadata import CredentialPolicyStore
 from .credentials.store import KeyringVault
 from .credentials.workflow import MissingCredentialError, check_keys, ensure_secret
 from .pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
@@ -105,16 +106,27 @@ def _cmd_init(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVaul
 
 def _cmd_status(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVault) -> int:
     registry = RegistryStore(paths.registry_file)
+    policy_store = CredentialPolicyStore(paths.credential_policies_file)
     orchestrator = DeploymentOrchestrator(paths, registry=registry, vault=vault)
     reg_doc = registry.load()
     all_keys = _collect_keys_for_site(registry, None, [])
     key_report = check_keys(all_keys, store=vault)
+    policies = policy_store.load_all()
     recent = orchestrator.read_recent_deployments(limit=5)
     tools = {
         "git": bool(shutil.which("git")),
         "gcloud": bool(shutil.which("gcloud")),
         "gh": bool(shutil.which("gh")),
     }
+    cred_rows = [
+        {
+            **describe_credential_key(s.key),
+            "present": s.present,
+            "source": s.source,
+            **(policies[s.key].evaluate() if s.key in policies else {"expires_at": None, "rotation_interval_days": None, "auto_rotate": False, "days_remaining": None, "expiration_status": "unset"}),
+        }
+        for s in key_report.statuses
+    ]
     payload = {
         "organization": reg_doc.organization.to_dict(),
         "tools": tools,
@@ -127,10 +139,7 @@ def _cmd_status(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVa
             }
             for a in reg_doc.assets
         ],
-        "credentials": [
-            {"key": s.key, "present": s.present, "source": s.source}
-            for s in key_report.statuses
-        ],
+        "credentials": cred_rows,
         "recent_deployments": recent,
     }
     if args.json:
@@ -144,8 +153,10 @@ def _cmd_status(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVa
         tag = "deployable" if (a.deployment and a.deployment.enabled) else "tracked"
         print(f"  - {a.id:16} [{a.asset_type}] ({a.status}, {tag}) -> {a.repo_url}")
     print("Credentials:")
-    for s in key_report.statuses:
-        print(f"  - {s.key:18} {'PRESENT' if s.present else 'MISSING'}")
+    for c in cred_rows:
+        exp_note = f"expires {c['expires_at']} ({c['days_remaining']}d)" if c.get("expires_at") else "no-expiry"
+        rot_note = "auto-rotate=on" if c.get("auto_rotate") else "auto-rotate=off"
+        print(f"  - {c['key']:18} {'PRESENT' if c['present'] else 'MISSING':8} ({exp_note}, {rot_note})")
     print(f"Recent deployments: {len(recent)}")
     return 0
 
@@ -162,6 +173,8 @@ def _cmd_keys(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVaul
 
     if args.keys_cmd == "check":
         registry = RegistryStore(paths.registry_file)
+        policy_store = CredentialPolicyStore(paths.credential_policies_file)
+        policies = policy_store.load_all()
         keys = (
             list(args.keys)
             if args.keys
@@ -176,6 +189,17 @@ def _cmd_keys(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVaul
                     **describe_credential_key(s.key),
                     "present": s.present,
                     "source": s.source,
+                    **(
+                        policies[s.key].evaluate()
+                        if s.key in policies
+                        else {
+                            "expires_at": None,
+                            "rotation_interval_days": None,
+                            "auto_rotate": False,
+                            "days_remaining": None,
+                            "expiration_status": "unset",
+                        }
+                    ),
                 }
                 for s in report.statuses
             ],
@@ -183,9 +207,10 @@ def _cmd_keys(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVaul
         if args.json:
             _print_json(payload)
         else:
-            for s in report.statuses:
-                label = f"OK ({s.source})" if s.present else "MISSING"
-                print(f"{s.key}: {label}")
+            for s in payload["statuses"]:
+                label = f"OK ({s['source']})" if s["present"] else "MISSING"
+                exp = f" | expires {s['expires_at']} ({s['days_remaining']}d)" if s.get("expires_at") else ""
+                print(f"{s['key']}: {label}{exp}")
         return 0 if report.all_present else 2
 
     if args.keys_cmd == "set":
@@ -200,11 +225,42 @@ def _cmd_keys(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVaul
         if not res.ok:
             print(f"error: {res.error}", file=sys.stderr)
             return 1
+        policy_store = CredentialPolicyStore(paths.credential_policies_file)
+        policy = policy_store.upsert(
+            res.key,
+            rotation_interval_days=args.expires_days,
+            expires_at=args.expires_at,
+            auto_rotate=args.auto_rotate,
+            mark_rotated=True,
+        )
         print(f"Stored '{res.key}' in: {', '.join(res.backends)}")
+        if policy.expires_at or policy.auto_rotate:
+            print(f"Policy: expires={policy.expires_at or 'none'}, auto_rotate={policy.auto_rotate}")
+        return 0
+
+    if args.keys_cmd == "policy":
+        policy_store = CredentialPolicyStore(paths.credential_policies_file)
+        policy = policy_store.upsert(
+            args.key,
+            rotation_interval_days=args.expires_days,
+            expires_at=args.expires_at,
+            clear_expiry=args.clear_expiry,
+            auto_rotate=args.auto_rotate,
+        )
+        evaluated = policy.evaluate()
+        if args.json:
+            _print_json(evaluated)
+        else:
+            print(
+                f"{evaluated['key']}: expires={evaluated['expires_at'] or 'none'} "
+                f"interval={evaluated['rotation_interval_days'] or 'none'} "
+                f"auto_rotate={evaluated['auto_rotate']}"
+            )
         return 0
 
     if args.keys_cmd == "delete":
         removed = vault.delete(args.key)
+        CredentialPolicyStore(paths.credential_policies_file).delete(args.key)
         print(f"{'Deleted' if removed else 'Not found'}: {args.key}")
         return 0
 
@@ -440,6 +496,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_ks = keys_sub.add_parser("set", help="Store a key in OS Credential Manager + encrypted vault")
     p_ks.add_argument("key", help="Credential name (e.g. CF_API_TOKEN)")
     p_ks.add_argument("--stdin", action="store_true", help="Read secret value from stdin")
+    p_ks.add_argument("--expires-days", type=int, default=None, help="Rotation interval in days")
+    p_ks.add_argument("--expires-at", default=None, help="Explicit expiration date (YYYY-MM-DD)")
+    p_ks.add_argument("--auto-rotate", dest="auto_rotate", action="store_true", default=None)
+    p_ks.add_argument("--no-auto-rotate", dest="auto_rotate", action="store_false")
+
+    p_kp = keys_sub.add_parser("policy", help="Set expiration interval/date and auto-rotate policy")
+    p_kp.add_argument("key", help="Credential name")
+    p_kp.add_argument("--expires-days", type=int, default=None, help="Rotation interval in days")
+    p_kp.add_argument("--expires-at", default=None, help="Explicit expiration date (YYYY-MM-DD)")
+    p_kp.add_argument("--clear-expiry", action="store_true", help="Clear expiration date and interval")
+    p_kp.add_argument("--auto-rotate", dest="auto_rotate", action="store_true", default=None)
+    p_kp.add_argument("--no-auto-rotate", dest="auto_rotate", action="store_false")
+    p_kp.add_argument("--json", action="store_true")
 
     p_kd = keys_sub.add_parser("delete", help="Delete a stored key")
     p_kd.add_argument("key", help="Credential name")

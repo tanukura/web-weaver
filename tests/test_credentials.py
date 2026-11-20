@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from savage_web.credentials.aead import delete_aead_store, read_aead_store, write_aead_store
+from savage_web.credentials.metadata import CredentialPolicyStore
 from savage_web.credentials.store import KeyringVault
 from savage_web.credentials.workflow import (
     MissingCredentialError,
@@ -123,3 +124,33 @@ def test_ephemeral_env_injects_and_cleans_up(
         assert os.environ["TEST_EPHEMERAL_KEY"] == "ephemeral-val-999"
 
     assert "TEST_EPHEMERAL_KEY" not in os.environ
+
+
+def test_credential_policy_expiration_and_auto_rotate(tmp_path: Path) -> None:
+    from datetime import date
+
+    store = CredentialPolicyStore(tmp_path / "credential_policies.json")
+    pol = store.upsert(
+        "CF_API_TOKEN",
+        rotation_interval_days=90,
+        auto_rotate=True,
+        mark_rotated=True,
+        today=date(2026, 11, 20),
+    )
+    eval_ok = pol.evaluate(today=date(2026, 11, 20))
+    assert eval_ok["expires_at"] == "2027-02-18"
+    assert eval_ok["days_remaining"] == 90
+    assert eval_ok["expiration_status"] == "ok"
+    assert eval_ok["auto_rotate"] is True
+
+    eval_soon = pol.evaluate(today=date(2027, 2, 10))
+    assert eval_soon["expiration_status"] == "expiring_soon"
+    assert eval_soon["rotation_due"] is True
+
+    pol2 = store.upsert("CF_API_TOKEN", expires_at="2027-06-01", auto_rotate=False)
+    eval_custom = pol2.evaluate(today=date(2026, 11, 20))
+    assert eval_custom["expires_at"] == "2027-06-01"
+    assert eval_custom["auto_rotate"] is False
+
+    pol3 = store.upsert("CF_API_TOKEN", clear_expiry=True)
+    assert pol3.evaluate()["expiration_status"] == "unset"

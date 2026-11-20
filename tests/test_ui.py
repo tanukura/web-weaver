@@ -70,10 +70,30 @@ def test_ui_serves_pages_and_never_leaks_secrets(tmp_path: Path, monkeypatch) ->
         assert "super-secret-do-not-expose" not in json.dumps(status)
         creds_by_key = {c["key"]: c for c in status["credentials"]}
         assert creds_by_key["CF_API_TOKEN"]["present"] is True
+        assert creds_by_key["CF_API_TOKEN"]["expiration_status"] == "unset"
         assert "dash.cloudflare.com" in creds_by_key["CF_API_TOKEN"]["manage_url"]
         assert "console.cloud.google.com/apis/credentials" in creds_by_key["GOOGLE_API_KEY"]["manage_url"]
         assert "github.com/settings/tokens" in creds_by_key["GITHUB_TOKEN"]["manage_url"]
         assert any("console.cloud.google.com/apis/credentials" in link["url"] for link in status["provider_links"])
+        assert "gcloud" in status["tools_detail"]
+
+        code, pol_res = _http_json(
+            f"{base}/api/keys/policy",
+            method="POST",
+            body={
+                "key": "CF_API_TOKEN",
+                "rotation_interval_days": 60,
+                "auto_rotate": True,
+            },
+        )
+        assert code == 200
+        assert pol_res["policy"]["rotation_interval_days"] == 60
+        assert pol_res["policy"]["auto_rotate"] is True
+        assert pol_res["policy"]["days_remaining"] == 60
+
+        code, tool_info = _http_json(f"{base}/api/tools/gcloud")
+        assert code == 200
+        assert tool_info["fix_key"] == "GOOGLE_API_KEY"
 
         code, dry = _http_json(
             f"{base}/api/assets/fabl-forge-web/deploy",

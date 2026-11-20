@@ -245,6 +245,23 @@ try {
             if ($setExit -ne 0) {
                 throw "Failed to store credential '$keyName'."
             }
+
+            $expInput = (Read-Host -Prompt "  Expiration for $keyName (days like 90, date YYYY-MM-DD, or blank for none)").Trim()
+            $rotInput = (Read-Host -Prompt "  Enable auto-rotate reminder/policy for $keyName? (y/N)").Trim()
+            $policyArgs = @("-m", "savage_web", "--root", $RepoRoot, "keys", "policy", $keyName)
+            if ($expInput -match "^\d+$") {
+                $policyArgs += @("--expires-days", $expInput)
+            }
+            elseif ($expInput -match "^\d{4}-\d{2}-\d{2}$") {
+                $policyArgs += @("--expires-at", $expInput)
+            }
+            if ($rotInput -match "^[yY]") {
+                $policyArgs += "--auto-rotate"
+            }
+            else {
+                $policyArgs += "--no-auto-rotate"
+            }
+            [void](Invoke-Native -Exe $PythonExe -CmdArgs $policyArgs)
         }
     }
 

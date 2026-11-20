@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import shutil
 import threading
 import webbrowser
@@ -15,6 +16,8 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from ..config import PlatformPaths
+from ..connectivity import describe_tool_remediation, run_connectivity_checks
+from ..credentials.metadata import CredentialPolicyStore
 from ..credentials.store import KeyringVault
 from ..credentials.workflow import MissingCredentialError, check_keys, ensure_secret
 from ..pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
@@ -42,10 +45,12 @@ class SavageWebApp:
         *,
         registry: RegistryStore | None = None,
         vault: KeyringVault | None = None,
+        policies: CredentialPolicyStore | None = None,
     ) -> None:
         self.paths = paths or PlatformPaths.discover()
         self.registry = registry or RegistryStore(self.paths.registry_file)
         self.vault = vault or KeyringVault()
+        self.policies = policies or CredentialPolicyStore(self.paths.credential_policies_file)
         self.orchestrator = DeploymentOrchestrator(
             self.paths, registry=self.registry, vault=self.vault
         )
@@ -61,14 +66,15 @@ class SavageWebApp:
     def get_status(self) -> dict[str, Any]:
         reg = self.registry.load()
         key_report = check_keys(self._collect_credential_keys(), store=self.vault)
+        policy_map = self.policies.load_all()
+        tool_names = ("git", "gcloud", "gh", "docker")
+        tools = {name: bool(shutil.which(name)) for name in tool_names}
+        tools_detail = {name: describe_tool_remediation(name) for name in tool_names}
         return {
+            "runtime": "docker" if os.path.exists("/.dockerenv") else "host",
             "organization": reg.organization.to_dict(),
-            "tools": {
-                "git": bool(shutil.which("git")),
-                "gcloud": bool(shutil.which("gcloud")),
-                "gh": bool(shutil.which("gh")),
-                "docker": bool(shutil.which("docker")),
-            },
+            "tools": tools,
+            "tools_detail": tools_detail,
             "storage": self.vault.describe(),
             "provider_links": list(PROVIDER_QUICK_LINKS),
             "credentials": [
@@ -76,6 +82,7 @@ class SavageWebApp:
                     **describe_credential_key(s.key),
                     "present": s.present,
                     "source": s.source,
+                    **policy_map.get(s.key, self.policies.get(s.key)).evaluate(),
                 }
                 for s in key_report.statuses
             ],
@@ -99,11 +106,19 @@ class SavageWebApp:
         description = str(payload.get("description") or "").strip()
         overwrite = bool(payload.get("overwrite", False))
 
-        req_creds = [
-            str(k).strip()
-            for k in (payload.get("required_credentials") or [])
-            if str(k).strip()
-        ]
+        tags_raw = payload.get("tags")
+        if isinstance(tags_raw, str):
+            tags = tuple(t.strip() for t in tags_raw.split(",") if t.strip())
+        elif isinstance(tags_raw, list):
+            tags = tuple(str(t).strip() for t in tags_raw if str(t).strip())
+        else:
+            tags = ()
+
+        req_creds_raw = payload.get("required_credentials")
+        if isinstance(req_creds_raw, str):
+            req_creds = [k.strip() for k in req_creds_raw.split(",") if k.strip()]
+        else:
+            req_creds = [str(k).strip() for k in (req_creds_raw or []) if str(k).strip()]
         domain = str(payload.get("domain") or "").strip()
         deployment: DeploymentConfig | None = None
         if domain:
@@ -124,6 +139,7 @@ class SavageWebApp:
                 raise RegistryValidationError(f"Invalid port: {port_val!r}") from exc
 
             deployment = DeploymentConfig(
+                enabled=bool(payload.get("enabled", True)),
                 cloud_run=CloudRunConfig(
                     project=str(payload.get("project") or "").strip() or None,
                     service=str(payload.get("service") or asset_id).strip(),
@@ -136,6 +152,8 @@ class SavageWebApp:
                     domain=domain,
                     hosts=hosts,
                     worker_name=str(payload.get("worker_name") or asset_id).strip(),
+                    always_use_https=bool(payload.get("always_use_https", True)),
+                    ssl_mode=str(payload.get("ssl_mode") or "strict").strip(),
                 ),
             )
             if "CF_API_TOKEN" not in req_creds:
@@ -154,23 +172,64 @@ class SavageWebApp:
             description=description,
             required_credentials=tuple(req_creds),
             deployment=deployment,
+            tags=tags,
         )
         self.registry.register_asset(record, overwrite=overwrite)
         return record.to_dict()
 
-    def set_key(self, key: str, value: str) -> dict[str, Any]:
+    def _parse_policy_kwargs(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raw_interval = payload.get("rotation_interval_days")
+        interval: int | None = None
+        if raw_interval not in (None, "", 0, "0"):
+            interval = int(raw_interval)
+        expires_at = str(payload.get("expires_at") or "").strip() or None
+        clear_expiry = bool(payload.get("clear_expiry", False))
+        auto_rotate = (
+            bool(payload["auto_rotate"]) if "auto_rotate" in payload and payload["auto_rotate"] is not None else None
+        )
+        return {
+            "rotation_interval_days": interval,
+            "expires_at": expires_at,
+            "clear_expiry": clear_expiry,
+            "auto_rotate": auto_rotate,
+        }
+
+    def set_key(self, key: str, value: str, *, policy_payload: dict[str, Any] | None = None) -> dict[str, Any]:
         res = self.vault.set(key, value)
         if not res.ok:
             raise ValueError(res.error or "Failed to store credential")
-        return {"ok": True, "key": res.key, "backends": list(res.backends)}
+        kwargs = self._parse_policy_kwargs(policy_payload or {})
+        policy = self.policies.upsert(res.key, mark_rotated=True, **kwargs)
+        return {
+            "ok": True,
+            "key": res.key,
+            "backends": list(res.backends),
+            "policy": policy.evaluate(),
+        }
+
+    def update_key_policy(self, key: str, payload: dict[str, Any]) -> dict[str, Any]:
+        kwargs = self._parse_policy_kwargs(payload)
+        policy = self.policies.upsert(key, **kwargs)
+        return {"ok": True, "policy": policy.evaluate()}
 
     def delete_key(self, key: str) -> dict[str, Any]:
         removed = self.vault.delete(key)
+        self.policies.delete(key)
         return {"ok": True, "key": key, "deleted": removed}
 
     def verify_cloudflare(self) -> dict[str, Any]:
         token = ensure_secret("CF_API_TOKEN", store=self.vault, prompt_if_missing=False)
-        return CloudflareClient(token).verify_token()
+        res = CloudflareClient(token).verify_token()
+        expires_on = res.get("expires_on")
+        if expires_on and not self.policies.get("CF_API_TOKEN").expires_at:
+            try:
+                self.policies.upsert("CF_API_TOKEN", expires_at=str(expires_on)[:10])
+            except ValueError:
+                pass
+        return res
+
+    def check_connectivity(self) -> dict[str, Any]:
+        return run_connectivity_checks(self.registry, self.vault)
 
     def cloudflare_status(self, asset_id: str) -> dict[str, Any]:
         asset = self.registry.get_asset(asset_id)
@@ -320,6 +379,13 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
             if path == "/api/assets":
                 self._send_json(HTTPStatus.OK, {"assets": self.app.list_assets()})
                 return
+            if path == "/api/connectivity":
+                self._send_json(HTTPStatus.OK, self.app.check_connectivity())
+                return
+            if path.startswith("/api/tools/"):
+                tool_name = unquote(path.removeprefix("/api/tools/"))
+                self._send_json(HTTPStatus.OK, describe_tool_remediation(tool_name))
+                return
             if path == "/api/cloudflare/verify":
                 self._send_json(HTTPStatus.OK, self.app.verify_cloudflare())
                 return
@@ -347,7 +413,14 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
             if path == "/api/keys":
                 key = str(body.get("key") or "").strip()
                 value = str(body.get("value") or "").strip()
-                self._send_json(HTTPStatus.OK, self.app.set_key(key, value))
+                self._send_json(HTTPStatus.OK, self.app.set_key(key, value, policy_payload=body))
+                return
+            if path == "/api/keys/policy":
+                key = str(body.get("key") or "").strip()
+                self._send_json(HTTPStatus.OK, self.app.update_key_policy(key, body))
+                return
+            if path == "/api/connectivity":
+                self._send_json(HTTPStatus.OK, self.app.check_connectivity())
                 return
             if path == "/api/cloudflare/verify":
                 self._send_json(HTTPStatus.OK, self.app.verify_cloudflare())
