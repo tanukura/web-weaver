@@ -14,7 +14,8 @@ services:
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     volumes:
       - ./registry:/app/registry
-      - savage_web_data:/data
+      - ${SAVAGE_VAULT_HOME:-${USERPROFILE:-${HOME}}/.savage-vault}:/data/vault
+      - savage_web_data:/data/state
     restart: unless-stopped
 
 volumes:
