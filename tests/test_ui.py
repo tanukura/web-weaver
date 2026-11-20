@@ -134,6 +134,11 @@ def test_ui_serves_pages_and_never_leaks_secrets(tmp_path: Path, monkeypatch) ->
         assert dry["dry_run"] is True
         assert dry["asset_id"] == "fabl-forge-web"
 
+        code, oci_plan = _http_json(f"{base}/api/assets/oci-always-free/oci/plan")
+        assert code == 200
+        assert oci_plan["provider"] == "oci"
+        assert oci_plan["tunnel_mode"] == "wireguard"
+
         code, created = _http_json(
             f"{base}/api/assets",
             method="POST",

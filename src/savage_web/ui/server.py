@@ -528,13 +528,13 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
             if path == "/api/cloudflare/verify":
                 self._send_json(HTTPStatus.OK, self.app.verify_cloudflare())
                 return
-            if path.startswith("/api/assets/") and path.endswith("/plan"):
-                asset_id = unquote(path.split("/")[3])
-                self._send_json(HTTPStatus.OK, self.app.plan_site(asset_id))
-                return
             if path.startswith("/api/assets/") and path.endswith("/oci/plan"):
                 asset_id = unquote(path.split("/")[3])
                 self._send_json(HTTPStatus.OK, self.app.plan_oci(asset_id))
+                return
+            if path.startswith("/api/assets/") and path.endswith("/plan"):
+                asset_id = unquote(path.split("/")[3])
+                self._send_json(HTTPStatus.OK, self.app.plan_site(asset_id))
                 return
             if path.startswith("/api/assets/") and path.endswith("/cloudflare/status"):
                 asset_id = unquote(path.split("/")[3])
