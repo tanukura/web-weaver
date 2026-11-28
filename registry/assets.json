@@ -17,17 +17,6 @@
       "domain": "fablforge.com"
     }
   ],
-  "platform_endpoints": {
-    "oci": {
-      "enabled": false,
-      "region": "us-ashburn-1",
-      "shape": "VM.Standard.A1.Flex",
-      "tunnel_mode": "wireguard",
-      "public_ipv4": null,
-      "ingress_ports": [80, 443, 51820],
-      "config_profile": "DEFAULT"
-    }
-  },
   "assets": [
     {
       "id": "savage-web",
@@ -94,13 +83,13 @@
         "provider": "cloudrun-cloudflare",
         "enabled": true,
         "cloud_run": {
-          "project": null,
-          "service": "fabl-forge-web",
+          "project": "fabl-forge",
+          "service": "web",
           "region": "us-central1",
           "port": 8080,
           "allow_unauthenticated": true,
           "source_dir": ".",
-          "artifact_registry_repo": null,
+          "artifact_registry_repo": "cloud-run-source-deploy",
           "origin_host": "web-240276940413.us-central1.run.app"
         },
         "cloudflare": {
@@ -120,5 +109,6 @@
       },
       "tags": ["website", "reference", "cloud-run", "cloudflare"]
     }
-  ]
+  ],
+  "nodes": []
 }

@@ -134,20 +134,118 @@ def test_ui_serves_pages_and_never_leaks_secrets(tmp_path: Path, monkeypatch) ->
         assert dry["dry_run"] is True
         assert dry["asset_id"] == "fabl-forge-web"
 
-        code, oci_plan = _http_json(f"{base}/api/endpoints/oci/plan")
+        code, wfs = _http_json(f"{base}/api/workflows")
         assert code == 200
-        assert oci_plan["provider"] == "oci"
-        assert oci_plan["tunnel_mode"] == "wireguard"
+        assert any(w["id"] == "provision-inbound-mx-proxy" for w in wfs["workflows"])
 
-        code, oci_saved = _http_json(
-            f"{base}/api/endpoints/oci",
+        code, mx_plan = _http_json(
+            f"{base}/api/workflows/inbound-mx-proxy/plan",
             method="POST",
-            body={"enabled": True, "region": "us-chicago-1", "tunnel_mode": "ssh-reverse"},
+            body={
+                "domain_name": "fablforge.com",
+                "origin_vpn_ip": "100.64.0.10",
+                "edge_public_ip": "34.10.20.30",
+            },
         )
         assert code == 200
-        assert oci_saved["enabled"] is True
-        assert oci_saved["region"] == "us-chicago-1"
-        assert oci_saved["tunnel_mode"] == "ssh-reverse"
+        assert mx_plan["mx_fqdn"] == "mx.fablforge.com"
+        assert "proxy_protocol on;" in mx_plan["artifacts"]["edge_nginx_stream_conf"]
+
+        code, saved_nodes = _http_json(
+            f"{base}/api/workflows/inbound-mx-proxy/save-nodes",
+            method="POST",
+            body={
+                "domain_name": "fablforge.com",
+                "origin_vpn_ip": "100.64.0.10",
+                "edge_public_ip": "34.10.20.30",
+                "owner": "FABL FORGE",
+            },
+        )
+        assert code == 200
+        assert saved_nodes["edge_node"]["group"] == "edge"
+        assert saved_nodes["origin_node"]["group"] == "origin"
+
+        code, nodes_res = _http_json(f"{base}/api/nodes")
+        assert code == 200
+        assert len(nodes_res["nodes"]) == 2
+        assert len(nodes_res["grouped"]["topology_links"]) == 1
+
+        code, canvas_res = _http_json(f"{base}/api/canvas")
+        assert code == 200
+        assert any(g["id"] == "vault" for g in canvas_res["palette_groups"])
+        assert any(c["id"] == "ai_api" for c in canvas_res["smart_connect_menu"])
+        assert canvas_res["graph"]["nodes"] == []
+
+        canvas_graph = {
+            "id": "fabl-mx-build",
+            "name": "FABL FORGE MX Build",
+            "owner_id": "fabl-forge",
+            "nodes": [
+                {"id": "node-savage-keys-1", "template_id": "savage-keys", "title": "savage-keys", "group": "vault", "x": -300, "y": -50, "config": {"owner": "fabl-forge"}},
+                {"id": "node-claude-1", "template_id": "claude", "title": "Anthropic (Claude)", "group": "ai", "x": -40, "y": -50, "config": {"model": "claude-sonnet-4-5"}},
+                {"id": "node-edge-mx-1", "template_id": "edge_mx_proxy", "title": "Edge MX Proxy", "group": "edge", "x": 220, "y": -50, "config": {"domain": "fablforge.com", "edge_public_ip": "34.10.20.30"}},
+                {"id": "node-origin-mta-1", "template_id": "origin_mta", "title": "Origin MTA", "group": "origin", "x": 480, "y": -50, "config": {"origin_vpn_ip": "100.64.0.10", "origin_mta_type": "postfix"}},
+            ],
+            "edges": [
+                {"id": "e1", "from_node": "node-savage-keys-1", "from_port": "key_out", "to_node": "node-claude-1", "to_port": "key_in"},
+                {"id": "e2", "from_node": "node-edge-mx-1", "from_port": "tunnel_out", "to_node": "node-origin-mta-1", "to_port": "tunnel_in"},
+            ],
+        }
+        code, saved_canvas = _http_json(f"{base}/api/canvas", method="POST", body={"graph": canvas_graph})
+        assert code == 200
+        assert len(saved_canvas["graph"]["nodes"]) == 4
+        assert any(g["id"] == "fabl-mx-build" and g["owner_id"] == "fabl-forge" for g in saved_canvas["graphs"])
+
+        code, filtered_canvas = _http_json(f"{base}/api/canvas?owner_id=fabl-forge")
+        assert code == 200
+        fabl_graph_ids = {g["id"] for g in filtered_canvas["graphs"]}
+        assert {"fabl-mx-build", "fabl-forge-web-cd"} <= fabl_graph_ids
+
+        from savage_web.workflows import canvas as canvas_mod
+
+        monkeypatch.setattr(canvas_mod.shutil, "which", lambda _name: None)
+        code, act_res = _http_json(
+            f"{base}/api/canvas/action",
+            method="POST",
+            body={
+                "action": "deploy_cloud_run",
+                "node": {
+                    "id": "node-cloud-run-test",
+                    "template_id": "cloud_run",
+                    "title": "Cloud Run · web",
+                    "group": "edge",
+                    "config": {"project": "fabl-forge", "service": "web", "region": "us-central1", "port": 8080},
+                },
+            },
+        )
+        assert code == 200
+        assert act_res["requires_host_gcloud"] is True
+        assert "commands" in act_res
+
+        code, disc_keys = _http_json(
+            f"{base}/api/canvas/discover",
+            method="POST",
+            body={"node_id": "node-savage-keys-1"},
+        )
+        assert code == 200
+        assert any(k["key"] == "CF_API_TOKEN" and k["present"] for k in disc_keys["keys"])
+
+        code, disc_ai = _http_json(
+            f"{base}/api/canvas/discover",
+            method="POST",
+            body={"node_id": "node-claude-1"},
+        )
+        assert code == 200
+        assert disc_ai["needs_key"] == "ANTHROPIC_API_KEY"
+
+        code, built = _http_json(
+            f"{base}/api/canvas/build",
+            method="POST",
+            body={"sync_registry": True},
+        )
+        assert code == 200
+        assert built["kind"] == "inbound-mx-proxy"
+        assert built["plan"]["mx_fqdn"] == "mx.fablforge.com"
 
         code, created = _http_json(
             f"{base}/api/assets",

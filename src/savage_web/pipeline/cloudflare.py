@@ -347,3 +347,134 @@ class CloudflareClient:
             "worker_name": config.worker_name,
             "actions": actions,
         }
+
+    def ensure_mx_proxy_dns(
+        self,
+        domain_name: str,
+        *,
+        mx_subdomain: str = "mx",
+        edge_public_ip: str,
+        priority: int = 10,
+        ttl: int = 300,
+    ) -> dict[str, Any]:
+        """Idempotently upsert unproxied (DNS Only) A and MX records for inbound SMTP proxy."""
+        clean_domain = domain_name.strip().rstrip(".")
+        clean_sub = mx_subdomain.strip().rstrip(".")
+        clean_ip = edge_public_ip.strip()
+        if not clean_domain or not clean_sub or not clean_ip:
+            raise CloudflareError("domain_name, mx_subdomain, and edge_public_ip are required")
+
+        mx_fqdn = clean_sub if clean_sub.endswith(f".{clean_domain}") else f"{clean_sub}.{clean_domain}"
+        zone = self.get_zone(clean_domain)
+        zone_id = zone["id"]
+
+        existing_a = [
+            r
+            for r in self.list_records(zone_id, name=mx_fqdn)
+            if r.get("type") in ("A", "AAAA", "CNAME")
+        ]
+        existing_mx = [
+            r for r in self.list_records(zone_id, name=clean_domain) if r.get("type") == "MX"
+        ]
+        rollback_snapshot = {
+            "a_records": [
+                {
+                    "id": r.get("id"),
+                    "type": r.get("type"),
+                    "name": r.get("name"),
+                    "content": r.get("content"),
+                    "proxied": r.get("proxied"),
+                    "ttl": r.get("ttl"),
+                }
+                for r in existing_a
+            ],
+            "mx_records": [
+                {
+                    "id": r.get("id"),
+                    "type": r.get("type"),
+                    "name": r.get("name"),
+                    "content": r.get("content"),
+                    "priority": r.get("priority"),
+                    "ttl": r.get("ttl"),
+                }
+                for r in existing_mx
+            ],
+        }
+
+        actions: list[str] = []
+
+        # 1. Ensure A record for mx_fqdn -> edge_public_ip with proxied=False (Grey Cloud).
+        matching_a = next((r for r in existing_a if r.get("type") == "A"), None)
+        for rec in existing_a:
+            if rec is not matching_a:
+                self.call("DELETE", f"/zones/{zone_id}/dns_records/{rec['id']}")
+                actions.append(f"dns {mx_fqdn}: removed conflicting {rec['type']} {rec['content']}")
+
+        a_payload = {
+            "type": "A",
+            "name": mx_fqdn,
+            "content": clean_ip,
+            "ttl": ttl,
+            "proxied": False,
+            "comment": "Inbound MX TCP:25 edge proxy (DNS Only - never proxy SMTP)",
+        }
+        if matching_a:
+            if (
+                matching_a.get("content") == clean_ip
+                and matching_a.get("proxied") is False
+                and matching_a.get("ttl") == ttl
+            ):
+                actions.append(f"dns A {mx_fqdn}: ok ({clean_ip}, proxied=false)")
+            else:
+                self.call(
+                    "PUT",
+                    f"/zones/{zone_id}/dns_records/{matching_a['id']}",
+                    body=a_payload,
+                )
+                actions.append(f"dns A {mx_fqdn}: updated -> {clean_ip} (proxied=false)")
+        else:
+            self.call("POST", f"/zones/{zone_id}/dns_records", body=a_payload)
+            actions.append(f"dns A {mx_fqdn}: created -> {clean_ip} (proxied=false)")
+
+        # 2. Ensure MX record for root domain -> mx_fqdn (priority 10).
+        matching_mx = next(
+            (r for r in existing_mx if str(r.get("content", "")).rstrip(".") == mx_fqdn),
+            None,
+        )
+        mx_payload = {
+            "type": "MX",
+            "name": clean_domain,
+            "content": mx_fqdn,
+            "priority": priority,
+            "ttl": ttl,
+            "comment": f"Inbound SMTP edge proxy via {mx_fqdn}",
+        }
+        if matching_mx:
+            if matching_mx.get("priority") == priority and matching_mx.get("ttl") == ttl:
+                actions.append(f"dns MX {clean_domain}: ok ({priority} {mx_fqdn})")
+            else:
+                self.call(
+                    "PUT",
+                    f"/zones/{zone_id}/dns_records/{matching_mx['id']}",
+                    body=mx_payload,
+                )
+                actions.append(f"dns MX {clean_domain}: updated -> {priority} {mx_fqdn}")
+        else:
+            for rec in existing_mx:
+                self.call("DELETE", f"/zones/{zone_id}/dns_records/{rec['id']}")
+                actions.append(f"dns MX {clean_domain}: removed prior MX {rec.get('content')}")
+            self.call("POST", f"/zones/{zone_id}/dns_records", body=mx_payload)
+            actions.append(f"dns MX {clean_domain}: created -> {priority} {mx_fqdn}")
+
+        return {
+            "domain": clean_domain,
+            "mx_fqdn": mx_fqdn,
+            "edge_public_ip": clean_ip,
+            "priority": priority,
+            "ttl": ttl,
+            "proxied": False,
+            "zone_id": zone_id,
+            "zone_status": zone.get("status"),
+            "actions": actions,
+            "rollback_snapshot": rollback_snapshot,
+        }

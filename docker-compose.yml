@@ -12,13 +12,7 @@ services:
       SAVAGE_VAULT_HOME: /data/vault
       CF_API_TOKEN: ${CF_API_TOKEN:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
-      OCI_PLATFORM_ENABLED: ${OCI_PLATFORM_ENABLED:-}
-      OCI_TENANCY_OCID: ${OCI_TENANCY_OCID:-}
-      OCI_USER_OCID: ${OCI_USER_OCID:-}
-      OCI_COMPARTMENT_OCID: ${OCI_COMPARTMENT_OCID:-}
-      OCI_REGION: ${OCI_REGION:-}
-      OCI_FINGERPRINT: ${OCI_FINGERPRINT:-}
-      OCI_KEY_FILE: ${OCI_KEY_FILE:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
     volumes:
       - ./registry:/app/registry
       - ${SAVAGE_VAULT_HOME:-${USERPROFILE:-${HOME}}/.savage-vault}:/data/vault

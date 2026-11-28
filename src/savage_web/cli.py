@@ -11,24 +11,36 @@ from pathlib import Path
 from typing import Any
 
 from .config import PlatformPaths
-from .connectivity import check_oci_connectivity
 from .credentials.metadata import CredentialPolicyStore
 from .credentials.store import KeyringVault
 from .credentials.workflow import MissingCredentialError, check_keys, ensure_secret
 from .pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
-from .pipeline.oci import OciError, build_oci_tunnel_plan, generate_oci_api_keypair, resolve_oci_config
 from .pipeline.orchestrator import DeploymentOrchestrator, PipelineError
 from .providers import PROVIDER_CREDENTIALS, describe_credential_key
 from .registry.models import (
     VALID_ASSET_TYPES,
+    VALID_NODE_GROUPS,
+    VALID_NODE_PROVIDERS,
+    VALID_NODE_STATUSES,
     VALID_STATUSES,
     AssetRecord,
     CloudflareConfig,
     CloudRunConfig,
     DeploymentConfig,
+    NodeRecord,
+    NodeVpnConfig,
 )
 from .registry.store import RegistryError, RegistryStore
 from .ui.server import run_server
+from .workflows import (
+    InboundMxProxyRequest,
+    WorkflowError,
+    apply_inbound_mx_dns,
+    build_inbound_mx_plan,
+    list_workflows,
+    save_inbound_mx_nodes,
+    verify_inbound_mx_proxy,
+)
 
 
 def _print_json(payload: Any) -> None:
@@ -581,73 +593,153 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--port", type=int, default=8780, help="Bind port (default: 8780)")
     p_ui.add_argument("--open", action="store_true", help="Open browser automatically")
 
-    p_oci = sub.add_parser("oci", help="Manage Oracle Cloud Infrastructure (OCI) Always Free endpoints")
-    oci_sub = p_oci.add_subparsers(dest="oci_cmd", required=True)
-    p_os = oci_sub.add_parser("status", help="Inspect resolved OCI credentials and endpoint readiness")
-    p_os.add_argument("--json", action="store_true")
-    p_ov = oci_sub.add_parser("verify", help="Validate OCI OCIDs, key file, and regional reachability")
-    p_ov.add_argument("--json", action="store_true")
-    p_op = oci_sub.add_parser("plan", help="Preview OCI Always Free compute & tunnel relay plan")
-    p_op.add_argument("--instance-name", default="savage-web-relay")
-    p_op.add_argument("--json", action="store_true")
-    p_ok = oci_sub.add_parser("keygen", help="Generate 2048-bit RSA PEM API keypair outside Git")
-    p_ok.add_argument("--out-dir", type=Path, default=None)
-    p_ok.add_argument("--overwrite", action="store_true")
-    p_ok.add_argument("--json", action="store_true")
+    p_nodes = sub.add_parser("nodes", help="Manage node-based infrastructure configurations")
+    nodes_sub = p_nodes.add_subparsers(dest="nodes_cmd", required=True)
+    p_nl = nodes_sub.add_parser("list", help="List registered nodes")
+    p_nl.add_argument("--group", choices=sorted(VALID_NODE_GROUPS))
+    p_nl.add_argument("--owner")
+    p_nl.add_argument("--json", action="store_true")
+
+    p_nr = nodes_sub.add_parser("register", help="Register an infrastructure node")
+    p_nr.add_argument("--id", required=True)
+    p_nr.add_argument("--name", required=True)
+    p_nr.add_argument("--group", default="edge", choices=sorted(VALID_NODE_GROUPS))
+    p_nr.add_argument("--role", default="mx-proxy")
+    p_nr.add_argument("--owner", default="Tanukura")
+    p_nr.add_argument("--provider", default="gcp_free_tier", choices=sorted(VALID_NODE_PROVIDERS))
+    p_nr.add_argument("--region", default="us-central1")
+    p_nr.add_argument("--public-ip")
+    p_nr.add_argument("--vpn-provider", default="tailscale")
+    p_nr.add_argument("--overlay-ip")
+    p_nr.add_argument("--upstream-node")
+    p_nr.add_argument("--domain")
+    p_nr.add_argument("--status", default="planned", choices=sorted(VALID_NODE_STATUSES))
+    p_nr.add_argument("--overwrite", action="store_true")
+    p_nr.add_argument("--json", action="store_true")
+
+    p_wf = sub.add_parser("workflows", help="Run node-based provisioning & DNS workflows")
+    wf_sub = p_wf.add_subparsers(dest="wf_cmd", required=True)
+    p_wfl = wf_sub.add_parser("list", help="List registered workflows")
+    p_wfl.add_argument("--json", action="store_true")
+
+    for cmd_name, cmd_help in (
+        ("mx-plan", "Build inbound MX edge proxy plan and node configs"),
+        ("mx-apply-dns", "Upsert unproxied Cloudflare A + MX records for inbound MX proxy"),
+        ("mx-verify", "Verify public MX/A DNS, Cloudflare Grey Cloud, and SMTP port 25 banner"),
+    ):
+        p_mx = wf_sub.add_parser(cmd_name, help=cmd_help)
+        p_mx.add_argument("--domain", required=True, help="Root domain receiving email")
+        p_mx.add_argument("--origin-vpn-ip", required=True, help="Origin overlay IPv4 (e.g. 100.64.0.10)")
+        p_mx.add_argument("--mx-subdomain", default="mx")
+        p_mx.add_argument("--edge-provider", default="gcp_free_tier", choices=["gcp_free_tier", "generic_vps"])
+        p_mx.add_argument("--edge-region", default="us-central1")
+        p_mx.add_argument("--vpn-provider", default="tailscale", choices=["tailscale", "wireguard"])
+        p_mx.add_argument("--mta-type", default="postfix", choices=["postfix", "stalwart", "generic_no_proxy_protocol"])
+        p_mx.add_argument("--no-proxy-protocol", action="store_true")
+        p_mx.add_argument("--edge-ip", help="Allocated static public IPv4 of Edge VM")
+        p_mx.add_argument("--owner", default="Tanukura")
+        p_mx.add_argument("--project", help="GCP project ID")
+        if cmd_name == "mx-plan":
+            p_mx.add_argument("--save-nodes", action="store_true", help="Persist Edge & Origin nodes to registry")
+        if cmd_name == "mx-apply-dns":
+            p_mx.add_argument("--dry-run", action="store_true")
+        p_mx.add_argument("--json", action="store_true")
 
     return parser
 
 
-def _cmd_oci(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVault) -> int:
-    from .registry.models import OciEndpointConfig
-
+def _cmd_nodes(args: argparse.Namespace, paths: PlatformPaths) -> int:
     registry = RegistryStore(paths.registry_file)
-    endpoint = registry.load().oci_endpoint or OciEndpointConfig()
-    if args.oci_cmd == "status":
-        cfg = resolve_oci_config(vault, endpoint=endpoint)
-        payload = cfg.to_dict()
+    if args.nodes_cmd == "list":
+        nodes = registry.list_nodes(group=args.group, owner=args.owner)
         if args.json:
-            _print_json(payload)
+            _print_json([n.to_dict() for n in nodes])
             return 0
-        print(f"OCI Endpoint: enabled={payload['enabled']} ready={payload['ready']} region={payload['region']}")
-        print(f"  CLI available:   {payload['oci_cli_available']}")
-        print(f"  Key file:        {payload['key_file'] or '-'} (exists={payload['key_file_exists']}, vault_pem={payload['private_key_in_vault']})")
-        print(f"  Missing fields:  {', '.join(payload['missing_fields']) or 'none'}")
-        if payload["validation_errors"]:
-            for err in payload["validation_errors"]:
-                print(f"  Validation err:  {err}")
+        if not nodes:
+            print("No nodes registered.")
+            return 0
+        for n in nodes:
+            ip = n.public_ipv4 or n.vpn.overlay_ip or "-"
+            print(f"{n.id:22} [{n.group:8}/{n.role:12}] {n.status:10} {ip:16} {n.owner}")
         return 0
 
-    if args.oci_cmd == "verify":
-        res = check_oci_connectivity(registry, vault)
+    if args.nodes_cmd == "register":
+        node = NodeRecord(
+            id=args.id,
+            name=args.name,
+            group=args.group,
+            role=args.role,
+            owner=args.owner,
+            provider=args.provider,
+            region=args.region,
+            public_ipv4=args.public_ip,
+            vpn=NodeVpnConfig(provider=args.vpn_provider, overlay_ip=args.overlay_ip),
+            upstream_node_id=args.upstream_node,
+            domain=args.domain,
+            status=args.status,
+        )
+        registry.register_node(node, overwrite=args.overwrite)
         if args.json:
-            _print_json(res)
+            _print_json(node.to_dict())
         else:
-            print(f"OCI Connectivity: {res['status']} -> {res['detail']}")
-        return 0 if res.get("connected") else 1
+            print(f"Registered node '{node.id}' ({node.group}/{node.role})")
+        return 0
+    return 1
 
-    if args.oci_cmd == "plan":
-        cfg = resolve_oci_config(vault, endpoint=endpoint)
-        plan = build_oci_tunnel_plan(cfg, endpoint, instance_name=args.instance_name)
+
+def _cmd_workflows(args: argparse.Namespace, paths: PlatformPaths, vault: KeyringVault) -> int:
+    if args.wf_cmd == "list":
+        wfs = list_workflows()
+        if args.json:
+            _print_json(wfs)
+            return 0
+        for wf in wfs:
+            print(f"{wf['id']:30} [{wf['category']}] {wf['name']}")
+        return 0
+
+    payload = {
+        "domain_name": args.domain,
+        "origin_vpn_ip": args.origin_vpn_ip,
+        "mx_subdomain": args.mx_subdomain,
+        "edge_provider": args.edge_provider,
+        "edge_region": args.edge_region,
+        "vpn_provider": args.vpn_provider,
+        "origin_mta_type": args.mta_type,
+        "enable_proxy_protocol": not args.no_proxy_protocol,
+        "edge_public_ip": args.edge_ip,
+        "owner": args.owner,
+        "gcp_project": args.project,
+    }
+    req = InboundMxProxyRequest.from_payload(payload)
+    registry = RegistryStore(paths.registry_file)
+
+    if args.wf_cmd == "mx-plan":
+        plan = build_inbound_mx_plan(req, vault=vault)
+        if args.save_nodes:
+            save_inbound_mx_nodes(registry, req)
         if args.json:
             _print_json(plan)
         else:
-            print(f"OCI Plan ({args.instance_name}): region={plan['region']} shape={plan['shape']} mode={plan['tunnel_mode']}")
-            print(f"  Tunnel: {plan['tunnel_command']}")
-            for cmd in plan["commands"]:
-                print(f"  $ {' '.join(cmd)}")
+            print(plan["topology"]["diagram"])
+            print(f"Edge node:   {plan['nodes']['edge']['id']}")
+            print(f"Origin node: {plan['nodes']['origin']['id']}")
         return 0
 
-    if args.oci_cmd == "keygen":
-        res = generate_oci_api_keypair(out_dir=args.out_dir, overwrite=args.overwrite)
+    if args.wf_cmd == "mx-apply-dns":
+        res = apply_inbound_mx_dns(req, vault=vault, dry_run=args.dry_run)
         if args.json:
             _print_json(res)
         else:
-            print("Generated OCI API keypair:")
-            print(f"  Private key: {res['private_key_path']} (keep outside Git!)")
-            print(f"  Public key:  {res['public_key_path']} (upload in OCI Console -> User settings -> API keys)")
-            print(f"  Fingerprint: {res['fingerprint']}")
+            print(f"MX DNS ({res['mx_fqdn']} -> {res['edge_public_ip']}): ok")
         return 0
+
+    if args.wf_cmd == "mx-verify":
+        res = verify_inbound_mx_proxy(req, vault=vault)
+        if args.json:
+            _print_json(res)
+        else:
+            print(f"MX Verify ({res['mx_fqdn']}): overall_ok={res['overall_ok']}")
+        return 0 if res["overall_ok"] else 1
 
     return 1
 
@@ -672,9 +764,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "ui":
             run_server(host=args.host, port=args.port, open_browser=args.open, paths=paths)
             return 0
-        if args.command == "oci":
-            return _cmd_oci(args, paths, vault)
-    except (RegistryError, PipelineError, CloudflareError, OciError, MissingCredentialError, ValueError) as exc:
+        if args.command == "nodes":
+            return _cmd_nodes(args, paths)
+        if args.command == "workflows":
+            return _cmd_workflows(args, paths, vault)
+    except (
+        RegistryError,
+        PipelineError,
+        CloudflareError,
+        WorkflowError,
+        MissingCredentialError,
+        ValueError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 1

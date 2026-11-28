@@ -48,11 +48,21 @@ class PlatformPaths:
     state_dir: Path
     deploy_log_file: Path
     credential_policies_file: Path = None  # type: ignore[assignment]
+    workflow_log_file: Path = None  # type: ignore[assignment]
+    canvas_graph_file: Path = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.credential_policies_file is None:
             object.__setattr__(
                 self, "credential_policies_file", self.state_dir / "credential_policies.json"
+            )
+        if self.workflow_log_file is None:
+            object.__setattr__(
+                self, "workflow_log_file", self.state_dir / "workflow_runs.jsonl"
+            )
+        if self.canvas_graph_file is None:
+            object.__setattr__(
+                self, "canvas_graph_file", self.state_dir / "canvas_graph.json"
             )
 
     @classmethod
@@ -67,4 +77,6 @@ class PlatformPaths:
             state_dir=state,
             deploy_log_file=state / "deployments.jsonl",
             credential_policies_file=state / "credential_policies.json",
+            workflow_log_file=state / "workflow_runs.jsonl",
+            canvas_graph_file=state / "canvas_graph.json",
         )

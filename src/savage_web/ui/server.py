@@ -12,7 +12,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from ..config import PlatformPaths
 from ..connectivity import describe_tool_remediation, run_connectivity_checks
@@ -20,10 +20,8 @@ from ..credentials.metadata import CredentialPolicyStore, make_scoped_key_name
 from ..credentials.store import KeyringVault
 from ..credentials.workflow import MissingCredentialError, check_keys, ensure_secret
 from ..pipeline.cloudflare import CloudflareClient, CloudflareError, build_cloudflare_plan
-from ..pipeline.oci import OciError, build_oci_tunnel_plan, resolve_oci_config
 from ..pipeline.orchestrator import DeploymentOrchestrator, PipelineError
 from ..providers import (
-    OCI_CREDENTIALS,
     PROVIDER_CREDENTIALS,
     PROVIDER_QUICK_LINKS,
     describe_credential_key,
@@ -33,12 +31,31 @@ from ..registry.models import (
     CloudflareConfig,
     CloudRunConfig,
     DeploymentConfig,
-    OciEndpointConfig,
+    NodeRecord,
+    NodeVpnConfig,
     OwnerRecord,
     RegistryValidationError,
     slugify_owner,
 )
 from ..registry.store import RegistryError, RegistryStore
+from ..workflows import (
+    NODE_GROUP_CONVENTIONS,
+    NODE_PALETTE_GROUPS,
+    SMART_CONNECT_MENU,
+    CanvasGraphStore,
+    InboundMxProxyRequest,
+    WorkflowError,
+    apply_inbound_mx_dns,
+    build_from_canvas,
+    build_inbound_mx_plan,
+    discover_canvas_node,
+    execute_canvas_node_action,
+    list_workflows,
+    read_workflow_runs,
+    record_workflow_run,
+    save_inbound_mx_nodes,
+    verify_inbound_mx_proxy,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_BODY_BYTES = 1_048_576
@@ -66,6 +83,7 @@ class SavageWebApp:
         self.registry = registry or RegistryStore(self.paths.registry_file)
         self.vault = vault or KeyringVault()
         self.policies = policies or CredentialPolicyStore(self.paths.credential_policies_file)
+        self.canvas_store = CanvasGraphStore(self.paths.canvas_graph_file)
         self.orchestrator = DeploymentOrchestrator(
             self.paths, registry=self.registry, vault=self.vault
         )
@@ -118,7 +136,7 @@ class SavageWebApp:
         return key
 
     def _collect_credential_keys(self, policy_map: dict[str, Any]) -> list[str]:
-        keys: list[str] = [spec.key for spec in (*PROVIDER_CREDENTIALS, *OCI_CREDENTIALS)]
+        keys: list[str] = [spec.key for spec in PROVIDER_CREDENTIALS]
         for asset in self.registry.list_assets():
             for key in asset.required_credentials:
                 if key not in keys:
@@ -132,16 +150,11 @@ class SavageWebApp:
         reg = self.registry.load()
         policy_map = self.policies.load_all()
         key_report = check_keys(self._collect_credential_keys(policy_map), store=self.vault)
-        oci_endpoint = reg.oci_endpoint or OciEndpointConfig()
-        oci_resolved = resolve_oci_config(self.vault, endpoint=oci_endpoint)
+        node_groups = self.registry.group_nodes()
         return {
             "runtime": "docker" if os.path.exists("/.dockerenv") else "host",
             "organization": reg.organization.to_dict(),
             "owners": [o.to_dict() for o in reg.owners],
-            "platform_endpoints": {
-                "oci": oci_endpoint.to_dict(),
-            },
-            "oci_resolved": oci_resolved.to_dict(),
             "ui_settings": self.get_ui_settings(),
             "storage": self.vault.describe(),
             "provider_links": list(PROVIDER_QUICK_LINKS),
@@ -160,7 +173,16 @@ class SavageWebApp:
                 {**a.to_dict(), "owner_id": slugify_owner(a.owner)}
                 for a in reg.assets
             ],
+            "nodes": [
+                {**n.to_dict(), "owner_id": slugify_owner(n.owner)}
+                for n in reg.nodes
+            ],
+            "node_groups": node_groups,
+            "node_conventions": NODE_GROUP_CONVENTIONS,
+            "canvas": self.get_canvas(),
+            "workflows": list_workflows(),
             "recent_deployments": self.orchestrator.read_recent_deployments(limit=15),
+            "recent_workflow_runs": read_workflow_runs(self.paths.workflow_log_file, limit=15),
         }
 
     def register_owner(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -241,18 +263,6 @@ class SavageWebApp:
             if "CF_API_TOKEN" not in req_creds:
                 req_creds.append("CF_API_TOKEN")
 
-        oci_cfg: OciEndpointConfig | None = None
-        if isinstance(payload.get("oci"), dict):
-            oci_cfg = OciEndpointConfig.from_dict(payload["oci"])
-        elif asset_type == "platform-endpoint":
-            oci_cfg = OciEndpointConfig(
-                enabled=bool(payload.get("oci_enabled", False)),
-                region=str(payload.get("oci_region") or "us-ashburn-1").strip() or None,
-                shape=str(payload.get("oci_shape") or "VM.Standard.A1.Flex").strip() or None,
-                tunnel_mode=str(payload.get("oci_tunnel_mode") or "wireguard").strip(),
-                public_ipv4=str(payload.get("oci_public_ipv4") or "").strip() or None,
-            )
-
         record = AssetRecord(
             id=asset_id,
             name=name,
@@ -266,11 +276,257 @@ class SavageWebApp:
             description=description,
             required_credentials=tuple(req_creds),
             deployment=deployment,
-            oci=oci_cfg,
             tags=tags,
         )
         self.registry.register_asset(record, overwrite=overwrite)
         return record.to_dict()
+
+    def list_nodes(self) -> dict[str, Any]:
+        return {
+            "nodes": [
+                {**n.to_dict(), "owner_id": slugify_owner(n.owner)}
+                for n in self.registry.list_nodes()
+            ],
+            "grouped": self.registry.group_nodes(),
+            "conventions": NODE_GROUP_CONVENTIONS,
+        }
+
+    def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
+        ports_raw = payload.get("listen_ports")
+        if isinstance(ports_raw, str):
+            ports = tuple(int(p.strip()) for p in ports_raw.split(",") if p.strip().isdigit())
+        elif isinstance(ports_raw, list):
+            ports = tuple(int(p) for p in ports_raw if str(p).isdigit() or isinstance(p, int))
+        else:
+            ports = (25,)
+
+        linked_raw = payload.get("linked_asset_ids")
+        if isinstance(linked_raw, str):
+            linked = tuple(x.strip() for x in linked_raw.split(",") if x.strip())
+        elif isinstance(linked_raw, list):
+            linked = tuple(str(x).strip() for x in linked_raw if str(x).strip())
+        else:
+            linked = ()
+
+        tags_raw = payload.get("tags")
+        if isinstance(tags_raw, str):
+            tags = tuple(t.strip() for t in tags_raw.split(",") if t.strip())
+        elif isinstance(tags_raw, list):
+            tags = tuple(str(t).strip() for t in tags_raw if str(t).strip())
+        else:
+            tags = ()
+
+        vpn_raw = payload.get("vpn")
+        if isinstance(vpn_raw, dict):
+            vpn = NodeVpnConfig.from_dict(vpn_raw)
+        else:
+            vpn = NodeVpnConfig(
+                provider=str(payload.get("vpn_provider") or "tailscale").strip(),
+                overlay_ip=str(payload.get("overlay_ip") or "").strip() or None,
+                subnet=str(payload.get("vpn_subnet") or "100.64.0.0/10").strip() or "100.64.0.0/10",
+            )
+
+        node = NodeRecord(
+            id=str(payload.get("id") or "").strip(),
+            name=str(payload.get("name") or "").strip(),
+            group=str(payload.get("group") or "edge").strip(),
+            role=str(payload.get("role") or "mx-proxy").strip(),
+            owner=str(payload.get("owner") or "Tanukura").strip(),
+            provider=str(payload.get("provider") or "gcp_free_tier").strip(),
+            region=str(payload.get("region") or "").strip() or None,
+            machine_type=str(payload.get("machine_type") or "").strip() or None,
+            os_image=str(payload.get("os_image") or "").strip() or None,
+            public_ipv4=str(payload.get("public_ipv4") or "").strip() or None,
+            vpn=vpn,
+            upstream_node_id=str(payload.get("upstream_node_id") or "").strip() or None,
+            linked_asset_ids=linked,
+            domain=str(payload.get("domain") or "").strip() or None,
+            mx_subdomain=str(payload.get("mx_subdomain") or "").strip() or None,
+            mta_type=str(payload.get("mta_type") or "").strip() or None,
+            proxy_protocol=bool(payload.get("proxy_protocol", True)),
+            listen_ports=ports,
+            status=str(payload.get("status") or "planned").strip(),
+            description=str(payload.get("description") or "").strip(),
+            tags=tags,
+        )
+        self.registry.register_node(node, overwrite=bool(payload.get("overwrite", False)))
+        return {**node.to_dict(), "owner_id": slugify_owner(node.owner)}
+
+    def delete_node(self, node_id: str) -> dict[str, Any]:
+        deleted = self.registry.delete_node(node_id)
+        return {"ok": True, "id": node_id, "deleted": deleted}
+
+    def list_workflows(self) -> dict[str, Any]:
+        return {
+            "workflows": list_workflows(),
+            "recent_runs": read_workflow_runs(self.paths.workflow_log_file, limit=20),
+        }
+
+    def plan_inbound_mx(self, payload: dict[str, Any]) -> dict[str, Any]:
+        req = InboundMxProxyRequest.from_payload(payload)
+        plan = build_inbound_mx_plan(req, vault=self.vault)
+        record_workflow_run(
+            self.paths.workflow_log_file,
+            {
+                "workflow_id": "provision-inbound-mx-proxy",
+                "action": "plan",
+                "domain_name": req.domain_name,
+                "mx_fqdn": req.mx_fqdn,
+                "status": "ok" if not plan["preflight"]["blockers"] else "blocked",
+            },
+        )
+        return plan
+
+    def save_inbound_mx_nodes(self, payload: dict[str, Any]) -> dict[str, Any]:
+        req = InboundMxProxyRequest.from_payload(payload)
+        res = save_inbound_mx_nodes(self.registry, req)
+        record_workflow_run(
+            self.paths.workflow_log_file,
+            {
+                "workflow_id": "provision-inbound-mx-proxy",
+                "action": "save-nodes",
+                "domain_name": req.domain_name,
+                "mx_fqdn": req.mx_fqdn,
+                "status": "ok",
+            },
+        )
+        return res
+
+    def apply_inbound_mx_dns(self, payload: dict[str, Any]) -> dict[str, Any]:
+        req = InboundMxProxyRequest.from_payload(payload)
+        dry_run = bool(payload.get("dry_run", False))
+        res = apply_inbound_mx_dns(req, vault=self.vault, dry_run=dry_run)
+        record_workflow_run(
+            self.paths.workflow_log_file,
+            {
+                "workflow_id": "provision-inbound-mx-proxy",
+                "action": "apply-dns" + ("-dry-run" if dry_run else ""),
+                "domain_name": req.domain_name,
+                "mx_fqdn": req.mx_fqdn,
+                "status": "ok",
+            },
+        )
+        return res
+
+    def verify_inbound_mx(self, payload: dict[str, Any]) -> dict[str, Any]:
+        req = InboundMxProxyRequest.from_payload(payload)
+        res = verify_inbound_mx_proxy(req, vault=self.vault)
+        record_workflow_run(
+            self.paths.workflow_log_file,
+            {
+                "workflow_id": "provision-inbound-mx-proxy",
+                "action": "verify",
+                "domain_name": req.domain_name,
+                "mx_fqdn": req.mx_fqdn,
+                "status": "ok" if res["overall_ok"] else "degraded",
+            },
+        )
+        return res
+
+    def get_canvas(
+        self,
+        *,
+        graph_id: str | None = None,
+        owner_id: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "graph": self.canvas_store.load(graph_id=graph_id),
+            "graphs": self.canvas_store.list_graphs(owner_id=owner_id),
+            "palette_groups": list(NODE_PALETTE_GROUPS),
+            "smart_connect_menu": list(SMART_CONNECT_MENU),
+        }
+
+    def save_canvas(self, payload: dict[str, Any]) -> dict[str, Any]:
+        graph = payload.get("graph") if isinstance(payload.get("graph"), dict) else payload
+        saved = self.canvas_store.save(graph)
+        return {
+            "ok": True,
+            "graph": saved,
+            "graphs": self.canvas_store.list_graphs(),
+        }
+
+    def delete_canvas(self, graph_id: str) -> dict[str, Any]:
+        deleted = self.canvas_store.delete_graph(graph_id)
+        return {
+            "ok": True,
+            "deleted": deleted,
+            "graph": self.canvas_store.load(),
+            "graphs": self.canvas_store.list_graphs(),
+        }
+
+    def discover_canvas(self, payload: dict[str, Any]) -> dict[str, Any]:
+        graph = payload.get("graph") if isinstance(payload.get("graph"), dict) else self.canvas_store.load()
+        node = payload.get("node")
+        if not isinstance(node, dict):
+            node_id = str(payload.get("node_id") or "").strip()
+            node = next(
+                (n for n in graph.get("nodes", []) if isinstance(n, dict) and n.get("id") == node_id),
+                None,
+            )
+        if not isinstance(node, dict):
+            raise ValueError("node or valid node_id is required for discovery")
+        return discover_canvas_node(node, graph=graph, vault=self.vault, registry=self.registry)
+
+    def build_canvas(self, payload: dict[str, Any]) -> dict[str, Any]:
+        graph = payload.get("graph") if isinstance(payload.get("graph"), dict) else self.canvas_store.load()
+        sync_registry = bool(payload.get("sync_registry", False))
+        res = build_from_canvas(
+            graph,
+            vault=self.vault,
+            registry=self.registry,
+            sync_registry=sync_registry,
+            templates_dir=self.paths.templates_dir,
+        )
+        domain_name = (
+            (res.get("plan") or {}).get("domain_name")
+            or ((res.get("pipeline") or {}).get("cloudflare") or {}).get("domain")
+            or "-"
+        )
+        record_workflow_run(
+            self.paths.workflow_log_file,
+            {
+                "workflow_id": res.get("kind", "node-graph"),
+                "action": "canvas-build" + ("-sync" if sync_registry else ""),
+                "domain_name": domain_name,
+                "mx_fqdn": (res.get("plan") or {}).get("mx_fqdn", "-"),
+                "status": "ok",
+            },
+        )
+        return res
+
+    def action_canvas(self, payload: dict[str, Any]) -> dict[str, Any]:
+        graph = payload.get("graph") if isinstance(payload.get("graph"), dict) else self.canvas_store.load()
+        action = str(payload.get("action") or "").strip()
+        if not action:
+            raise ValueError("action is required")
+        node = payload.get("node")
+        if not isinstance(node, dict):
+            node_id = str(payload.get("node_id") or "").strip()
+            node = next(
+                (n for n in graph.get("nodes", []) if isinstance(n, dict) and n.get("id") == node_id),
+                None,
+            )
+        if not isinstance(node, dict):
+            raise ValueError("node or valid node_id is required for action")
+        res = execute_canvas_node_action(
+            node,
+            action,
+            graph=graph,
+            vault=self.vault,
+            registry=self.registry,
+            templates_dir=self.paths.templates_dir,
+        )
+        record_workflow_run(
+            self.paths.workflow_log_file,
+            {
+                "workflow_id": "canvas-action",
+                "action": action,
+                "domain_name": (node.get("config") or {}).get("domain", "-"),
+                "mx_fqdn": node.get("id", "-"),
+                "status": "ok" if res.get("ok") else "info",
+            },
+        )
+        return res
 
     def _parse_policy_kwargs(self, payload: dict[str, Any]) -> dict[str, Any]:
         raw_interval = payload.get("rotation_interval_days")
@@ -405,41 +661,6 @@ class SavageWebApp:
     def plan_site(self, asset_id: str) -> dict[str, Any]:
         return self.orchestrator.plan_site(asset_id, dry_run=True)
 
-    def plan_oci(self, asset_id: str | None = None) -> dict[str, Any]:
-        reg = self.registry.load()
-        endpoint = reg.oci_endpoint or OciEndpointConfig()
-        instance_name = "savage-web-relay"
-        if asset_id:
-            asset = self.registry.get_asset(asset_id)
-            if asset.oci:
-                endpoint = asset.oci
-                instance_name = asset.id
-        cfg = resolve_oci_config(self.vault, endpoint=endpoint)
-        return build_oci_tunnel_plan(cfg, endpoint, instance_name=instance_name)
-
-    def update_oci_endpoint(self, payload: dict[str, Any]) -> dict[str, Any]:
-        ports_raw = payload.get("ingress_ports")
-        if isinstance(ports_raw, str):
-            ports = [int(p.strip()) for p in ports_raw.split(",") if p.strip().isdigit()]
-        elif isinstance(ports_raw, list):
-            ports = [int(p) for p in ports_raw]
-        else:
-            ports = [80, 443, 51820]
-
-        endpoint = OciEndpointConfig.from_dict(
-            {
-                "enabled": bool(payload.get("enabled", False)),
-                "region": payload.get("region") or "us-ashburn-1",
-                "shape": payload.get("shape") or "VM.Standard.A1.Flex",
-                "tunnel_mode": payload.get("tunnel_mode") or "wireguard",
-                "public_ipv4": payload.get("public_ipv4") or None,
-                "ingress_ports": ports,
-                "config_profile": payload.get("config_profile") or "DEFAULT",
-            }
-        )
-        self.registry.update_oci_endpoint(endpoint)
-        return endpoint.to_dict()
-
     def deploy_site(self, asset_id: str, options: dict[str, Any]) -> dict[str, Any]:
         return self.orchestrator.deploy_site(
             asset_id,
@@ -509,7 +730,10 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
         return data
 
     def _handle_error(self, exc: Exception) -> None:
-        if isinstance(exc, (RegistryError, RegistryValidationError, ValueError, PipelineError, OciError)):
+        if isinstance(
+            exc,
+            (RegistryError, RegistryValidationError, ValueError, PipelineError, WorkflowError),
+        ):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         elif isinstance(exc, MissingCredentialError):
             self._send_json(
@@ -554,6 +778,18 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
             if path == "/api/assets":
                 self._send_json(HTTPStatus.OK, {"assets": self.app.list_assets()})
                 return
+            if path == "/api/nodes":
+                self._send_json(HTTPStatus.OK, self.app.list_nodes())
+                return
+            if path == "/api/workflows":
+                self._send_json(HTTPStatus.OK, self.app.list_workflows())
+                return
+            if path == "/api/canvas":
+                qs = parse_qs(parsed.query)
+                gid = (qs.get("graph_id") or [None])[0]
+                oid = (qs.get("owner_id") or [None])[0]
+                self._send_json(HTTPStatus.OK, self.app.get_canvas(graph_id=gid, owner_id=oid))
+                return
             if path == "/api/settings":
                 self._send_json(HTTPStatus.OK, self.app.get_ui_settings())
                 return
@@ -566,13 +802,6 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/cloudflare/verify":
                 self._send_json(HTTPStatus.OK, self.app.verify_cloudflare())
-                return
-            if path == "/api/endpoints/oci/plan":
-                self._send_json(HTTPStatus.OK, self.app.plan_oci())
-                return
-            if path.startswith("/api/assets/") and path.endswith("/oci/plan"):
-                asset_id = unquote(path.split("/")[3])
-                self._send_json(HTTPStatus.OK, self.app.plan_oci(asset_id))
                 return
             if path.startswith("/api/assets/") and path.endswith("/plan"):
                 asset_id = unquote(path.split("/")[3])
@@ -595,15 +824,40 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
                 created = self.app.register_asset(body)
                 self._send_json(HTTPStatus.CREATED, created)
                 return
+            if path == "/api/nodes":
+                created_node = self.app.register_node(body)
+                self._send_json(HTTPStatus.CREATED, created_node)
+                return
+            if path == "/api/canvas":
+                self._send_json(HTTPStatus.OK, self.app.save_canvas(body))
+                return
+            if path == "/api/canvas/discover":
+                self._send_json(HTTPStatus.OK, self.app.discover_canvas(body))
+                return
+            if path == "/api/canvas/action":
+                self._send_json(HTTPStatus.OK, self.app.action_canvas(body))
+                return
+            if path == "/api/canvas/build":
+                self._send_json(HTTPStatus.OK, self.app.build_canvas(body))
+                return
+            if path == "/api/workflows/inbound-mx-proxy/plan":
+                self._send_json(HTTPStatus.OK, self.app.plan_inbound_mx(body))
+                return
+            if path == "/api/workflows/inbound-mx-proxy/save-nodes":
+                self._send_json(HTTPStatus.OK, self.app.save_inbound_mx_nodes(body))
+                return
+            if path == "/api/workflows/inbound-mx-proxy/apply-dns":
+                self._send_json(HTTPStatus.OK, self.app.apply_inbound_mx_dns(body))
+                return
+            if path == "/api/workflows/inbound-mx-proxy/verify":
+                self._send_json(HTTPStatus.OK, self.app.verify_inbound_mx(body))
+                return
             if path == "/api/owners":
                 created_owner = self.app.register_owner(body)
                 self._send_json(HTTPStatus.CREATED, created_owner)
                 return
             if path == "/api/settings":
                 self._send_json(HTTPStatus.OK, self.app.update_ui_settings(body))
-                return
-            if path == "/api/endpoints/oci":
-                self._send_json(HTTPStatus.OK, self.app.update_oci_endpoint(body))
                 return
             if path == "/api/keys":
                 key = str(body.get("key") or "").strip()
@@ -644,6 +898,14 @@ class SavageWebHTTPHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/keys/"):
                 key = unquote(path.removeprefix("/api/keys/"))
                 self._send_json(HTTPStatus.OK, self.app.delete_key(key))
+                return
+            if path.startswith("/api/nodes/"):
+                node_id = unquote(path.removeprefix("/api/nodes/"))
+                self._send_json(HTTPStatus.OK, self.app.delete_node(node_id))
+                return
+            if path.startswith("/api/canvas/"):
+                graph_id = unquote(path.removeprefix("/api/canvas/"))
+                self._send_json(HTTPStatus.OK, self.app.delete_canvas(graph_id))
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
         except Exception as exc:

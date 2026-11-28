@@ -60,67 +60,43 @@ PROVIDER_CREDENTIALS: tuple[CredentialSpec, ...] = (
     ),
 )
 
-OCI_CREDENTIALS: tuple[CredentialSpec, ...] = (
+AI_CREDENTIALS: tuple[CredentialSpec, ...] = (
     CredentialSpec(
-        key="OCI_TENANCY_OCID",
-        provider="Oracle Cloud",
-        label="OCI Tenancy OCID",
-        manage_url="https://cloud.oracle.com/tenancy",
-        console_url="https://cloud.oracle.com/",
-        scopes_hint="Profile menu -> Tenancy (ocid1.tenancy.oc1..)",
+        key="ANTHROPIC_API_KEY",
+        provider="Anthropic (Claude)",
+        label="Anthropic Claude API Key",
+        manage_url="https://console.anthropic.com/settings/keys",
+        console_url="https://console.anthropic.com/",
+        scopes_hint="Anthropic API key (sk-ant-...) for Claude models",
     ),
     CredentialSpec(
-        key="OCI_USER_OCID",
-        provider="Oracle Cloud",
-        label="OCI User OCID",
-        manage_url="https://cloud.oracle.com/identity/domains/my-profile/api-keys",
-        console_url="https://cloud.oracle.com/",
-        scopes_hint="Profile menu -> User settings (ocid1.user.oc1..)",
+        key="OPENAI_API_KEY",
+        provider="OpenAI (ChatGPT)",
+        label="OpenAI API Key",
+        manage_url="https://platform.openai.com/api-keys",
+        console_url="https://platform.openai.com/",
+        scopes_hint="OpenAI API key (sk-...) for ChatGPT / GPT models",
     ),
     CredentialSpec(
-        key="OCI_COMPARTMENT_OCID",
-        provider="Oracle Cloud",
-        label="OCI Compartment OCID",
-        manage_url="https://cloud.oracle.com/identity/compartments",
-        console_url="https://cloud.oracle.com/",
-        scopes_hint="Identity & Security -> Compartments (or root tenancy OCID)",
+        key="XAI_API_KEY",
+        provider="xAI (Grok)",
+        label="xAI API Key",
+        manage_url="https://console.x.ai/",
+        console_url="https://console.x.ai/",
+        scopes_hint="xAI API key (xai-...) for Grok models",
     ),
     CredentialSpec(
-        key="OCI_REGION",
-        provider="Oracle Cloud",
-        label="OCI Home Region",
-        manage_url="https://cloud.oracle.com/regions",
-        console_url="https://cloud.oracle.com/",
-        scopes_hint="Always Free home region (e.g. us-ashburn-1, us-chicago-1, us-phoenix-1)",
-    ),
-    CredentialSpec(
-        key="OCI_FINGERPRINT",
-        provider="Oracle Cloud",
-        label="OCI API Key Fingerprint",
-        manage_url="https://cloud.oracle.com/identity/domains/my-profile/api-keys",
-        console_url="https://cloud.oracle.com/",
-        scopes_hint="Colon-separated MD5 fingerprint shown after uploading PEM public key",
-    ),
-    CredentialSpec(
-        key="OCI_KEY_FILE",
-        provider="Oracle Cloud",
-        label="OCI Private Key Path (.pem)",
-        manage_url="https://cloud.oracle.com/identity/domains/my-profile/api-keys",
-        console_url="https://cloud.oracle.com/",
-        scopes_hint="Local filesystem path to RSA >=2048-bit private key .pem (never commit to Git)",
-    ),
-    CredentialSpec(
-        key="OCI_PRIVATE_KEY_PEM",
-        provider="Oracle Cloud",
-        label="OCI Private Key PEM (Vault)",
-        manage_url="https://cloud.oracle.com/identity/domains/my-profile/api-keys",
-        console_url="https://cloud.oracle.com/",
-        scopes_hint="Optional: store RSA PEM private key directly in encrypted vault instead of disk path",
+        key="LOCAL_LLM_API_KEY",
+        provider="Local LLM",
+        label="Local LLM / vLLM / Ollama Token",
+        manage_url="http://127.0.0.1:11434",
+        console_url="http://127.0.0.1:11434",
+        scopes_hint="Optional bearer token for local OpenAI-compatible inference endpoints",
     ),
 )
 
 PROVIDER_BY_KEY: dict[str, CredentialSpec] = {
-    spec.key: spec for spec in (*PROVIDER_CREDENTIALS, *OCI_CREDENTIALS)
+    spec.key: spec for spec in (*PROVIDER_CREDENTIALS, *AI_CREDENTIALS)
 }
 
 PROVIDER_QUICK_LINKS: tuple[dict[str, str], ...] = (
@@ -133,6 +109,11 @@ PROVIDER_QUICK_LINKS: tuple[dict[str, str], ...] = (
         "label": "Google Cloud Run",
         "provider": "Google Cloud",
         "url": "https://console.cloud.google.com/run",
+    },
+    {
+        "label": "Google Cloud Compute VMs",
+        "provider": "Google Cloud",
+        "url": "https://console.cloud.google.com/compute/instances",
     },
     {
         "label": "Cloudflare Account Tokens",
@@ -148,16 +129,6 @@ PROVIDER_QUICK_LINKS: tuple[dict[str, str], ...] = (
         "label": "GitHub Tokens",
         "provider": "GitHub",
         "url": "https://github.com/settings/tokens",
-    },
-    {
-        "label": "OCI API Keys",
-        "provider": "Oracle Cloud",
-        "url": "https://cloud.oracle.com/identity/domains/my-profile/api-keys",
-    },
-    {
-        "label": "OCI Compute",
-        "provider": "Oracle Cloud",
-        "url": "https://cloud.oracle.com/compute/instances",
     },
 )
 

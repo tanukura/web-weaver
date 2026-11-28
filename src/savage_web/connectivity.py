@@ -12,7 +12,6 @@ from typing import Any
 
 from .credentials.store import KeyringVault
 from .pipeline.cloudflare import CloudflareClient, CloudflareError
-from .pipeline.oci import resolve_oci_config
 from .providers import PROVIDER_BY_KEY
 from .registry.store import RegistryStore
 
@@ -208,7 +207,7 @@ def check_sites_connectivity(registry: RegistryStore, *, timeout: float = 8.0) -
         origin_host = asset.deployment.cloud_run.origin_host
         domain_ok, domain_code, domain_msg = _http_probe(f"https://{domain}/", timeout=timeout)
         origin_ok, origin_code, origin_msg = (
-            _http_probe(f"https://{origin_host}/healthz", timeout=timeout)
+            _http_probe(f"https://{origin_host}/", timeout=timeout)
             if origin_host
             else (False, None, "no origin_host")
         )
@@ -226,67 +225,16 @@ def check_sites_connectivity(registry: RegistryStore, *, timeout: float = 8.0) -
     return results
 
 
-def check_oci_connectivity(registry: RegistryStore, vault: KeyringVault, *, timeout: float = 8.0) -> dict[str, Any]:
-    endpoint = registry.load().oci_endpoint
-    cfg = resolve_oci_config(vault, endpoint=endpoint)
-    spec = PROVIDER_BY_KEY["OCI_TENANCY_OCID"]
-
-    if not cfg.enabled and cfg.missing_fields:
-        return {
-            "provider": "oci",
-            "status": "disabled",
-            "connected": False,
-            "detail": "OCI endpoint registered (disabled). Configure OCI_* keys & set OCI_PLATFORM_ENABLED=true.",
-            "fix_key": cfg.missing_fields[0],
-            "missing_fields": list(cfg.missing_fields),
-            "manage_url": spec.manage_url,
-        }
-
-    if not cfg.ready:
-        first_missing = cfg.missing_fields[0] if cfg.missing_fields else "OCI_TENANCY_OCID"
-        detail = "; ".join(cfg.validation_errors) if cfg.validation_errors else (
-            "Missing OCI fields: " + ", ".join(cfg.missing_fields)
-        )
-        return {
-            "provider": "oci",
-            "status": "missing_credentials",
-            "connected": False,
-            "detail": detail,
-            "fix_key": first_missing,
-            "missing_fields": list(cfg.missing_fields),
-            "validation_errors": list(cfg.validation_errors),
-            "manage_url": spec.manage_url,
-        }
-
-    region = cfg.region or "us-ashburn-1"
-    ok, code, msg = _http_probe(f"https://iaas.{region}.oraclecloud.com/", timeout=timeout)
-    reachable = ok or (code is not None)
-    return {
-        "provider": "oci",
-        "status": "connected" if reachable else "degraded",
-        "connected": reachable,
-        "region": region,
-        "oci_cli": cfg.oci_cli_available,
-        "detail": (
-            f"OCI credentials valid ({region}); regional endpoint reachable (HTTP {code or 200})."
-            if reachable
-            else f"OCI credentials valid ({region}), endpoint probe error: {msg}"
-        ),
-        "manage_url": spec.manage_url,
-    }
-
-
 def run_connectivity_checks(
     registry: RegistryStore,
     vault: KeyringVault,
     *,
     timeout: float = 8.0,
 ) -> dict[str, Any]:
-    """Run live connectivity checks across Cloudflare, GitHub, Google Cloud, OCI, and deployed websites."""
+    """Run live connectivity checks across Cloudflare, GitHub, Google Cloud, and deployed websites."""
     cf = check_cloudflare_connectivity(registry, vault)
     gh = check_github_connectivity(vault)
     gcp = check_google_cloud_connectivity(vault)
-    oci = check_oci_connectivity(registry, vault, timeout=timeout)
     sites = check_sites_connectivity(registry, timeout=timeout)
 
     runtime = "docker" if os.path.exists("/.dockerenv") else "host"
@@ -296,7 +244,6 @@ def run_connectivity_checks(
             "cloudflare": cf,
             "github": gh,
             "google_cloud": gcp,
-            "oci": oci,
         },
         "sites": sites,
         "all_providers_connected": bool(cf["connected"] and gh["connected"] and gcp["connected"]),

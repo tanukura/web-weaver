@@ -59,7 +59,7 @@ def test_orchestrator_dry_run_and_non_deployable_guard(tmp_path: Path) -> None:
     dry = orch.deploy_site("fabl-forge-web", dry_run=True)
     assert dry["dry_run"] is True
     assert dry["asset_id"] == "fabl-forge-web"
-    assert dry["cloud_run"]["service"] == "fabl-forge-web"
+    assert dry["cloud_run"]["service"] == "web"
     assert dry["cloudflare"]["domain"] == "fablforge.com"
 
 

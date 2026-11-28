@@ -16,25 +16,6 @@
         "domain": { "type": "string", "minLength": 1 }
       }
     },
-    "platform_endpoints": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "oci": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "region": { "type": ["string", "null"] },
-            "shape": { "type": ["string", "null"] },
-            "tunnel_mode": { "type": "string", "enum": ["wireguard", "ssh-reverse"] },
-            "public_ipv4": { "type": ["string", "null"] },
-            "ingress_ports": { "type": "array", "items": { "type": "integer" } },
-            "config_profile": { "type": "string" }
-          }
-        }
-      }
-    },
     "owners": {
       "type": "array",
       "items": {
@@ -129,23 +110,58 @@
               "runtime_managed_externally": { "type": "boolean" }
             }
           },
-          "oci": {
-            "type": ["object", "null"],
-            "additionalProperties": false,
-            "properties": {
-              "enabled": { "type": "boolean" },
-              "region": { "type": ["string", "null"] },
-              "shape": { "type": ["string", "null"] },
-              "tunnel_mode": { "type": "string", "enum": ["wireguard", "ssh-reverse"] },
-              "public_ipv4": { "type": ["string", "null"] },
-              "ingress_ports": { "type": "array", "items": { "type": "integer" } },
-              "config_profile": { "type": "string" }
-            }
-          },
           "tags": {
             "type": "array",
             "items": { "type": "string" }
           }
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "group", "role"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "name": { "type": "string", "minLength": 1 },
+          "group": { "type": "string", "enum": ["edge", "origin", "mesh", "platform"] },
+          "role": { "type": "string", "minLength": 1 },
+          "owner": { "type": "string", "minLength": 1 },
+          "provider": {
+            "type": "string",
+            "enum": ["gcp_free_tier", "gcp", "generic_vps", "on_prem", "cloudflare"]
+          },
+          "region": { "type": ["string", "null"] },
+          "machine_type": { "type": ["string", "null"] },
+          "os_image": { "type": ["string", "null"] },
+          "public_ipv4": { "type": ["string", "null"] },
+          "vpn": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "provider": { "type": "string", "enum": ["tailscale", "wireguard", "none"] },
+              "overlay_ip": { "type": ["string", "null"] },
+              "subnet": { "type": "string" }
+            }
+          },
+          "upstream_node_id": { "type": ["string", "null"] },
+          "linked_asset_ids": { "type": "array", "items": { "type": "string" } },
+          "domain": { "type": ["string", "null"] },
+          "mx_subdomain": { "type": ["string", "null"] },
+          "mta_type": {
+            "type": ["string", "null"],
+            "enum": ["postfix", "stalwart", "generic_no_proxy_protocol", null]
+          },
+          "proxy_protocol": { "type": "boolean" },
+          "listen_ports": { "type": "array", "items": { "type": "integer" } },
+          "status": {
+            "type": "string",
+            "enum": ["active", "provisioned", "planned", "degraded", "archived"]
+          },
+          "description": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } }
         }
       }
     }

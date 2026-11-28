@@ -12,7 +12,16 @@ VALID_ASSET_TYPES = frozenset(
 )
 VALID_STATUSES = frozenset({"active", "registered", "planned", "archived"})
 VALID_SSL_MODES = frozenset({"flexible", "full", "strict"})
-VALID_OCI_TUNNEL_MODES = frozenset({"wireguard", "ssh-reverse"})
+
+# Node-based infrastructure groupings & conventions
+VALID_NODE_GROUPS = frozenset({"edge", "origin", "mesh", "platform"})
+VALID_NODE_PROVIDERS = frozenset(
+    {"gcp_free_tier", "gcp", "generic_vps", "on_prem", "cloudflare"}
+)
+VALID_NODE_STATUSES = frozenset({"active", "provisioned", "planned", "degraded", "archived"})
+VALID_VPN_PROVIDERS = frozenset({"tailscale", "wireguard", "none"})
+VALID_MTA_TYPES = frozenset({"postfix", "stalwart", "generic_no_proxy_protocol"})
+GCP_FREE_TIER_REGIONS = ("us-west1", "us-central1", "us-east1")
 
 
 class RegistryValidationError(ValueError):
@@ -203,47 +212,143 @@ class DeploymentConfig:
 
 
 @dataclass(frozen=True)
-class OciEndpointConfig:
-    """Oracle Cloud Infrastructure Always Free ingress & tunnel relay settings."""
+class NodeVpnConfig:
+    """Overlay mesh network settings for a managed infrastructure node."""
 
-    enabled: bool = False
-    region: str | None = "us-ashburn-1"
-    shape: str | None = "VM.Standard.A1.Flex"
-    tunnel_mode: str = "wireguard"
-    public_ipv4: str | None = None
-    ingress_ports: tuple[int, ...] = (80, 443, 51820)
-    config_profile: str = "DEFAULT"
+    provider: str = "tailscale"
+    overlay_ip: str | None = None
+    subnet: str = "100.64.0.0/10"
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> OciEndpointConfig:
-        tunnel_mode = _require_non_empty(raw.get("tunnel_mode", "wireguard"), "oci.tunnel_mode")
-        if tunnel_mode not in VALID_OCI_TUNNEL_MODES:
-            raise RegistryValidationError(f"Invalid oci.tunnel_mode: {tunnel_mode!r}")
-        ports_raw = raw.get("ingress_ports")
-        ports = (
-            tuple(int(p) for p in ports_raw if isinstance(p, int) or str(p).isdigit())
-            if isinstance(ports_raw, list)
-            else (80, 443, 51820)
+    def from_dict(cls, raw: dict[str, Any]) -> NodeVpnConfig:
+        provider = _require_non_empty(raw.get("provider", "tailscale"), "node.vpn.provider")
+        if provider not in VALID_VPN_PROVIDERS:
+            raise RegistryValidationError(
+                f"Invalid node.vpn.provider {provider!r}; expected one of {sorted(VALID_VPN_PROVIDERS)}"
+            )
+        overlay_ip = str(raw.get("overlay_ip") or "").strip() or None
+        subnet = str(raw.get("subnet") or "100.64.0.0/10").strip() or "100.64.0.0/10"
+        return cls(provider=provider, overlay_ip=overlay_ip, subnet=subnet)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "provider": self.provider,
+            "overlay_ip": self.overlay_ip,
+            "subnet": self.subnet,
+        }
+
+
+@dataclass(frozen=True)
+class NodeRecord:
+    """Node-based infrastructure configuration grouped by tier (edge/origin/mesh/platform)."""
+
+    id: str
+    name: str
+    group: str = "edge"
+    role: str = "mx-proxy"
+    owner: str = "Tanukura"
+    provider: str = "gcp_free_tier"
+    region: str | None = "us-central1"
+    machine_type: str | None = "e2-micro"
+    os_image: str | None = "debian-12"
+    public_ipv4: str | None = None
+    vpn: NodeVpnConfig = field(default_factory=NodeVpnConfig)
+    upstream_node_id: str | None = None
+    linked_asset_ids: tuple[str, ...] = ()
+    domain: str | None = None
+    mx_subdomain: str | None = None
+    mta_type: str | None = None
+    proxy_protocol: bool = True
+    listen_ports: tuple[int, ...] = (25,)
+    status: str = "planned"
+    description: str = ""
+    tags: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> NodeRecord:
+        group = _require_non_empty(raw.get("group", "edge"), "node.group")
+        if group not in VALID_NODE_GROUPS:
+            raise RegistryValidationError(
+                f"Invalid node.group {group!r}; expected one of {sorted(VALID_NODE_GROUPS)}"
+            )
+        provider = _require_non_empty(raw.get("provider", "gcp_free_tier"), "node.provider")
+        if provider not in VALID_NODE_PROVIDERS:
+            raise RegistryValidationError(
+                f"Invalid node.provider {provider!r}; expected one of {sorted(VALID_NODE_PROVIDERS)}"
+            )
+        status = _require_non_empty(raw.get("status", "planned"), "node.status")
+        if status not in VALID_NODE_STATUSES:
+            raise RegistryValidationError(
+                f"Invalid node.status {status!r}; expected one of {sorted(VALID_NODE_STATUSES)}"
+            )
+        mta_raw = raw.get("mta_type")
+        mta_type = str(mta_raw).strip() or None if mta_raw is not None else None
+        if mta_type is not None and mta_type not in VALID_MTA_TYPES:
+            raise RegistryValidationError(
+                f"Invalid node.mta_type {mta_type!r}; expected one of {sorted(VALID_MTA_TYPES)}"
+            )
+
+        vpn_raw = raw.get("vpn")
+        vpn = NodeVpnConfig.from_dict(vpn_raw) if isinstance(vpn_raw, dict) else NodeVpnConfig()
+
+        ports_raw = raw.get("listen_ports")
+        if isinstance(ports_raw, list):
+            ports = tuple(int(p) for p in ports_raw if isinstance(p, int) or str(p).isdigit())
+        else:
+            ports = (25,)
+
+        linked = tuple(
+            str(x).strip() for x in (raw.get("linked_asset_ids") or []) if str(x).strip()
         )
+        tags = tuple(str(t).strip() for t in (raw.get("tags") or []) if str(t).strip())
+
         return cls(
-            enabled=bool(raw.get("enabled", False)),
+            id=_require_slug(raw.get("id"), "node.id"),
+            name=_require_non_empty(raw.get("name"), "node.name"),
+            group=group,
+            role=_require_non_empty(raw.get("role", "mx-proxy"), "node.role"),
+            owner=_require_non_empty(raw.get("owner", "Tanukura"), "node.owner"),
+            provider=provider,
             region=str(raw.get("region") or "").strip() or None,
-            shape=str(raw.get("shape") or "").strip() or None,
-            tunnel_mode=tunnel_mode,
+            machine_type=str(raw.get("machine_type") or "").strip() or None,
+            os_image=str(raw.get("os_image") or "").strip() or None,
             public_ipv4=str(raw.get("public_ipv4") or "").strip() or None,
-            ingress_ports=ports,
-            config_profile=_require_non_empty(raw.get("config_profile", "DEFAULT"), "oci.config_profile"),
+            vpn=vpn,
+            upstream_node_id=str(raw.get("upstream_node_id") or "").strip() or None,
+            linked_asset_ids=linked,
+            domain=str(raw.get("domain") or "").strip() or None,
+            mx_subdomain=str(raw.get("mx_subdomain") or "").strip() or None,
+            mta_type=mta_type,
+            proxy_protocol=bool(raw.get("proxy_protocol", True)),
+            listen_ports=ports,
+            status=status,
+            description=str(raw.get("description") or "").strip(),
+            tags=tags,
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "enabled": self.enabled,
+            "id": self.id,
+            "name": self.name,
+            "group": self.group,
+            "role": self.role,
+            "owner": self.owner,
+            "provider": self.provider,
             "region": self.region,
-            "shape": self.shape,
-            "tunnel_mode": self.tunnel_mode,
+            "machine_type": self.machine_type,
+            "os_image": self.os_image,
             "public_ipv4": self.public_ipv4,
-            "ingress_ports": list(self.ingress_ports),
-            "config_profile": self.config_profile,
+            "vpn": self.vpn.to_dict(),
+            "upstream_node_id": self.upstream_node_id,
+            "linked_asset_ids": list(self.linked_asset_ids),
+            "domain": self.domain,
+            "mx_subdomain": self.mx_subdomain,
+            "mta_type": self.mta_type,
+            "proxy_protocol": self.proxy_protocol,
+            "listen_ports": list(self.listen_ports),
+            "status": self.status,
+            "description": self.description,
+            "tags": list(self.tags),
         }
 
 
@@ -263,7 +368,6 @@ class AssetRecord:
     description: str = ""
     required_credentials: tuple[str, ...] = ()
     deployment: DeploymentConfig | None = None
-    oci: OciEndpointConfig | None = None
     integration: dict[str, Any] | None = None
     tags: tuple[str, ...] = field(default_factory=tuple)
 
@@ -281,8 +385,6 @@ class AssetRecord:
             )
         dep_raw = raw.get("deployment")
         deployment = DeploymentConfig.from_dict(dep_raw) if isinstance(dep_raw, dict) else None
-        oci_raw = raw.get("oci")
-        oci = OciEndpointConfig.from_dict(oci_raw) if isinstance(oci_raw, dict) else None
         req_creds = tuple(str(k).strip() for k in raw.get("required_credentials", []) if str(k).strip())
         tags = tuple(str(t).strip() for t in raw.get("tags", []) if str(t).strip())
         integration = raw.get("integration")
@@ -302,7 +404,6 @@ class AssetRecord:
             description=str(raw.get("description") or "").strip(),
             required_credentials=req_creds,
             deployment=deployment,
-            oci=oci,
             integration=dict(integration) if integration is not None else None,
             tags=tags,
         )
@@ -321,7 +422,6 @@ class AssetRecord:
             "description": self.description,
             "required_credentials": list(self.required_credentials),
             "deployment": self.deployment.to_dict() if self.deployment else None,
-            "oci": self.oci.to_dict() if self.oci else None,
             "integration": self.integration,
             "tags": list(self.tags),
         }
@@ -329,13 +429,13 @@ class AssetRecord:
 
 @dataclass(frozen=True)
 class AssetRegistry:
-    """Root asset registry document."""
+    """Root asset & node registry document."""
 
     schema_version: str
     organization: Organization
     assets: tuple[AssetRecord, ...]
     owners: tuple[OwnerRecord, ...] = ()
-    oci_endpoint: OciEndpointConfig | None = None
+    nodes: tuple[NodeRecord, ...] = ()
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AssetRegistry:
@@ -361,6 +461,21 @@ class AssetRegistry:
             seen_ids.add(record.id)
             assets.append(record)
 
+        nodes_raw = raw.get("nodes")
+        nodes: list[NodeRecord] = []
+        seen_node_ids: set[str] = set()
+        if nodes_raw is not None:
+            if not isinstance(nodes_raw, list):
+                raise RegistryValidationError("'nodes' must be a list")
+            for n_entry in nodes_raw:
+                if not isinstance(n_entry, dict):
+                    raise RegistryValidationError("Each node entry must be an object")
+                node = NodeRecord.from_dict(n_entry)
+                if node.id in seen_node_ids:
+                    raise RegistryValidationError(f"Duplicate node id: {node.id!r}")
+                seen_node_ids.add(node.id)
+                nodes.append(node)
+
         owners_raw = raw.get("owners")
         owners: list[OwnerRecord] = []
         seen_owners: set[str] = set()
@@ -383,26 +498,25 @@ class AssetRegistry:
                 seen_owners.add(oid)
                 owners.append(OwnerRecord(id=oid, name=asset.owner, domain=None))
 
-        endpoints_raw = raw.get("platform_endpoints")
-        oci_endpoint: OciEndpointConfig | None = None
-        if isinstance(endpoints_raw, dict) and isinstance(endpoints_raw.get("oci"), dict):
-            oci_endpoint = OciEndpointConfig.from_dict(endpoints_raw["oci"])
+        for node in nodes:
+            oid = slugify_owner(node.owner)
+            if oid not in seen_owners:
+                seen_owners.add(oid)
+                owners.append(OwnerRecord(id=oid, name=node.owner, domain=None))
 
         return cls(
             schema_version=version,
             organization=org,
             assets=tuple(assets),
             owners=tuple(owners),
-            oci_endpoint=oci_endpoint,
+            nodes=tuple(nodes),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
+        return {
             "schema_version": self.schema_version,
             "organization": self.organization.to_dict(),
             "owners": [o.to_dict() for o in self.owners],
             "assets": [a.to_dict() for a in self.assets],
+            "nodes": [n.to_dict() for n in self.nodes],
         }
-        if self.oci_endpoint is not None:
-            payload["platform_endpoints"] = {"oci": self.oci_endpoint.to_dict()}
-        return payload
