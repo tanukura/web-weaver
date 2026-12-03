@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Orderly web deployment pipeline, credential vault, and company asset registry for Tanukura."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "Proprietary" }
+license = { text = "MIT" }
 authors = [{ name = "Tanukura" }]
 dependencies = []
 
