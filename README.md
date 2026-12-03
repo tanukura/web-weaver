@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **This repository has moved into the [`tanukura/tanukura-tools`](https://github.com/tanukura/tanukura-tools) monorepo** under [`web-weaver/`](https://github.com/tanukura/tanukura-tools/tree/main/web-weaver) (MIT licensed). Active development continues there.
+
 # savage-web
 
 **Organization:** Tanukura (`tanukura.com`)  
